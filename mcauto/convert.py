@@ -181,35 +181,37 @@ def _classify_mod(path: Path) -> tuple[bool, str]:
     return False, ""
 
 
-def _flatten(root: Path) -> tuple[Path, list[str]]:
-    """把 overrides/ 这类包装目录摊平；返回 (真正的根, 摊平过的目录名)。"""
+def _merge_wrapper(src: Path, dest: Path, root: Path, conflicts: list[str]) -> None:
+    if not dest.exists() and not dest.is_symlink():
+        shutil.move(str(src), str(dest))
+    elif src.is_dir() and dest.is_dir() and not (src.is_symlink() or dest.is_symlink()):
+        for child in sorted(src.iterdir()):
+            _merge_wrapper(child, dest / child.name, root, conflicts)
+        if not any(src.iterdir()):
+            src.rmdir()
+    else:
+        conflicts.append(f"包装目录冲突，保留目标路径：{dest.relative_to(root).as_posix()}")
+
+
+def _flatten(root: Path) -> tuple[list[str], list[str]]:
+    """把包装目录内容合并到根目录；冲突文件保留在原包装目录，不参与安装。"""
     flattened: list[str] = []
-    changed = True
-    while changed:
-        changed = False
-        for child in list(root.iterdir()):
-            if not child.is_dir() or child.name.lower() not in WRAPPER_DIRS:
-                continue
-            # 包装目录里如果只有一个同名目录，继续往里走；否则把内容提到上一层
-            inner = [p for p in child.iterdir()]
-            if len(inner) == 1 and inner[0].is_dir() and inner[0].name.lower() in WRAPPER_DIRS:
-                root = inner[0]
-                flattened.append(child.name + "/" + inner[0].name)
-                changed = True
-                break
-            for item in inner:
-                target = root / item.name
-                if not target.exists():
-                    shutil.move(str(item), str(target))
-                elif item.is_dir() and target.is_dir():
-                    for sub in item.iterdir():
-                        dst = target / sub.name
-                        if not dst.exists():
-                            shutil.move(str(sub), str(dst))
-            flattened.append(child.name)
-            changed = True
-            break
-    return root, flattened
+    conflicts: list[str] = []
+
+    def unpack(wrapper: Path) -> None:
+        for item in sorted(wrapper.iterdir()):
+            if item.name.lower() in WRAPPER_DIRS and item.is_dir() and not item.is_symlink():
+                unpack(item)
+            else:
+                _merge_wrapper(item, root / item.name, root, conflicts)
+        flattened.append(wrapper.relative_to(root).as_posix())
+        if not any(wrapper.iterdir()):
+            wrapper.rmdir()
+
+    for wrapper in sorted(root.iterdir()):
+        if wrapper.name.lower() in WRAPPER_DIRS and wrapper.is_dir() and not wrapper.is_symlink():
+            unpack(wrapper)
+    return flattened, conflicts
 
 
 def _detect_server_layout(root: Path, plan: Plan) -> None:
@@ -317,13 +319,14 @@ def _detect_pack_meta(root: Path, plan: Plan) -> None:
 
 
 def inspect(root: Path) -> Plan:
-    """只读地看一眼这个目录/压缩包，给出转换计划（不改任何文件）。"""
+    """检查已解压的目录，摊平包装目录后给出转换计划。"""
     root = root.resolve()
     plan = Plan(source=str(root))
     if root.is_file():
         plan.warnings.append("这是一个压缩包，先解压再分类：解压后调用 inspect()")
         return plan
-    root, flattened = _flatten(root)
+    flattened, conflicts = _flatten(root)
+    plan.warnings.extend(conflicts)
     if flattened:
         plan.notes.append("摊平了打包目录：" + "、".join(flattened))
     _detect_pack_meta(root, plan)
@@ -349,7 +352,7 @@ def inspect(root: Path) -> Plan:
         if not child.is_dir():
             continue
         name = child.name.lower()
-        if name == "mods":
+        if name == "mods" or name in WRAPPER_DIRS:
             continue
         if name in SERVER_DIRS:
             plan.keep_dirs.append(child.name)

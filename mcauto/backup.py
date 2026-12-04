@@ -22,7 +22,7 @@ import shutil
 import time
 import zipfile
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .policy import DEFAULT_BACKUP_GLOBS, Policy
 
@@ -125,19 +125,13 @@ def create(
     hot = bool(getattr(inst, "running", False)) and pol.backup_while_running
     saving_off = False
     warnings: list[str] = []
-    if hot:
-        try:
+    try:
+        if hot:
             inst.send("save-off")
-            inst.send("save-all flush")
             saving_off = True
+            inst.send("save-all flush")
             log("  · 已暂停自动存盘并 flush，开始打包")
             time.sleep(1.5)  # 等最后一个 flush 真正落盘
-        except Exception as exc:  # noqa: BLE001
-            # RCON 不通就别硬来：存盘还开着的时候打包会压到半截区块
-            log(f"  [warn] 热备失败（{exc}），改用停机备份会安全些；这次仍然继续")
-            saving_off = False
-
-    try:
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             # 备注里记下这次备份是谁触发的：文件名里塞中文会惹麻烦，
             # zip 备注是标准字段，资源管理器/7z 都能看到
@@ -234,16 +228,20 @@ def list_backups(inst_path: Path) -> list[dict[str, object]]:
     return out
 
 
-def _safe_members(zf: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
-    """挡掉 zip 里的绝对路径和 ``..``（zip-slip）。"""
-    out: list[zipfile.ZipInfo] = []
+def _restore_targets(zf: zipfile.ZipFile, root: Path) -> list[tuple[zipfile.ZipInfo, Path]]:
+    """先校验所有条目，避免在发现不安全路径前就覆盖存档。"""
+    targets: list[tuple[zipfile.ZipInfo, Path]] = []
     for info in zf.infolist():
         name = info.filename.replace("\\", "/")
-        parts = [p for p in name.split("/") if p not in ("", ".")]
-        if not parts or any(p == ".." for p in parts):
-            continue
-        out.append(info)
-    return out
+        relative = PureWindowsPath(name)
+        if (relative.anchor or not relative.parts or ".." in relative.parts
+                or any(":" in part for part in relative.parts)):
+            raise ValueError(f"备份内包含不安全的路径：{info.filename!r}")
+        dest = (root / name).resolve()
+        if dest == root or not dest.is_relative_to(root):
+            raise ValueError(f"备份内的路径不在实例目录内：{info.filename!r}")
+        targets.append((info, dest))
+    return targets
 
 
 def restore(
@@ -258,7 +256,7 @@ def restore(
     要求实例已停止——运行中还原会让服务器把内存里的世界再写回去，覆盖掉刚解出的
     数据，等于白干。
     """
-    root: Path = inst.path
+    root = Path(inst.path).resolve()
     folder = backup_dir(root)
     # 只允许 basename：用户传 ../../etc/passwd 也不能越出 backups 目录
     safe_name = Path(name).name
@@ -268,18 +266,21 @@ def restore(
     if getattr(inst, "running", False):
         raise RuntimeError("服务器还在运行，先 stop 再还原")
 
-    if safety:
-        try:
-            made = create(inst, policy=Policy(backup_while_running=False), log=log, reason="还原前快照")
-            if made:
-                log(f"  · 还原前快照：{made.name}")
-        except Exception as exc:  # noqa: BLE001
-            log(f"  [warn] 还原前快照失败（{exc}），继续还原")
-
     restored = 0
     with zipfile.ZipFile(archive) as zf:
-        for info in _safe_members(zf):
-            dest = root / info.filename.replace("\\", "/")
+        targets = _restore_targets(zf, root)
+        if safety:
+            try:
+                pol = Policy.from_dict(getattr(getattr(inst, "meta", None), "policy", None))
+                pol.backup_while_running = False
+                pol.backup_keep = 0
+                made = create(inst, policy=pol, log=log, reason="还原前快照")
+                if made:
+                    log(f"  · 还原前快照：{made.name}")
+            except Exception as exc:  # noqa: BLE001
+                log(f"  [warn] 还原前快照失败（{exc}），继续还原")
+
+        for info, dest in targets:
             if info.is_dir():
                 dest.mkdir(parents=True, exist_ok=True)
                 continue

@@ -261,6 +261,7 @@ function Install-Mcauto([string]$Python, [string]$Source) {
 
     $check = & $vpy -c "import mcauto, fastapi, uvicorn; print('ok')" 2>&1
     if ("$check".Trim() -ne "ok") { throw "装完自检失败：$check" }
+    Set-Content -LiteralPath (Join-Path $venv ".mcauto-managed-install") -Value "mcauto-managed-venv-v1" -Encoding Ascii
     Say "mcauto + 网页面板依赖就绪" "ok"
     return $vpy
 }

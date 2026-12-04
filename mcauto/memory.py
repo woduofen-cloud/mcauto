@@ -24,9 +24,8 @@
 
 - ``pinned``（默认，也是 Aikar 的建议）：`-Xms == -Xmx`。堆一次性提交，GC 不会因为
   扩堆而停顿，TPS 最稳；代价是内存一直被占着。
-- ``elastic``：`-Xms = 25%`，再加 `-XX:MaxHeapFreeRatio=25`、`-XX:+ShrinkHeapInSteps`、
-  `-XX:SoftMaxHeapSize=80%`。闲置时 JVM 会把页还给系统（任务管理器里的数字确实会降），
-  代价是负载上来时要重新扩堆，偶尔多几十毫秒的停顿。
+- ``elastic``：降低 ``-Xms``，让 G1 可以定期检查是否能归还闲置内存。
+  代价是负载上来时可能需要重新扩堆。
 
 如果确实跑在虚拟机里、并且检测到气球服务，`advice()` 会给出对应的开启建议；否则它会
 明说"这台是裸机，气球没意义，别看这个方向"——这比编一个"气球优化"按钮诚实。
@@ -38,6 +37,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+from threading import Lock
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -48,8 +49,7 @@ from . import stats, tuning
 
 # Windows 侧：VMware 的 vmmemctl、Hyper-V 的 hv_balloon/hv_vss、VirtualBox 的 VBoxGuest
 # Linux 侧：virtio_balloon（KVM/Proxmox/云厂商主力）、hv_balloon（Hyper-V）、vmw_balloon
-_BALLOON_HINTS = ("balloon", "vmmemctl", "vboxguest", "vboxservice", "hv_balloon",
-                  "vmw_balloon", "virtio_balloon")
+_BALLOON_HINTS = {"balloon", "vmmemctl", "hv_balloon", "vmw_balloon", "virtio_balloon"}
 
 # 各家气球的名字 → 宿主要怎么配合。气球是**双方**的事：客户机要有驱动，
 # 宿主那边还得允许动态内存/气球设备存在，否则驱动装了也永远是 0。
@@ -166,37 +166,25 @@ def _find_balloon() -> tuple[bool, str]:
                     except OSError:
                         continue
                     low = name.lower()
-                    if any(h in low for h in _BALLOON_HINTS):
+                    if low in _BALLOON_HINTS:
                         return True, name
         except Exception:  # noqa: BLE001
             pass
         return False, ""
-    # Linux（VPS 的主战场）：先看驱动绑定，再看模块，最后看 /proc/meminfo 的气球项
-    driver = Path("/sys/bus/virtio/drivers/virtio_balloon")
-    if driver.is_dir():
-        return True, "virtio_balloon"
-    for name in ("virtio_balloon", "hv_balloon", "vmw_balloon", "vboxguest"):
+    for name in ("virtio_balloon", "hv_balloon", "vmw_balloon"):
         if Path("/sys/module", name).is_dir():
             return True, name
-    for path in Path("/sys/module").glob("*balloon*"):
-        return True, path.name
-    # hv_balloon 在 Hyper-V 上有时只出现在 virtio/dmi 里，用 dmesg 兜底
-    try:
-        with open("/proc/meminfo", encoding="utf-8", errors="replace") as fh:
-            if "Balloon" in fh.read():
-                return True, "balloon"
-    except OSError:
-        pass
+    driver = Path("/sys/bus/virtio/drivers/virtio_balloon")
+    if any((dev / "driver").resolve() == driver
+           for dev in Path("/sys/bus/virtio/devices").glob("*")):
+        return True, "virtio_balloon"
     return False, ""
 
 
 def balloon_state() -> dict[str, Any]:
     """气球的可观测状态。**只报能读到的，读不到就说读不到。**
 
-    Linux 上气球有两个数最有意义：
-    - ``actual``：宿主当前要求客户机持有多少（气球"吹多大"）
-    - ``inflate``/``deflate``：宿主最近一次要求还/借的动作
-    kind 是驱动名；params 是 sysfs 里能读到的调参项（例如 ``deflate_on_oom``）。
+    Linux 上尝试读取 sysfs 参数和 inflate/deflate 值；它们不是宿主实际回收量。
     """
     present, name = _find_balloon()
     out: dict[str, Any] = {"present": present, "driver": name, "params": {}, "note": ""}
@@ -243,9 +231,8 @@ def virt_info() -> VirtInfo:
             break
     balloon, bname = _find_balloon()
     if balloon and not hyper:
-        # 能吹气球的只可能是虚拟机。WSL2 / 某些云镜像拿不到 DMI，但 /proc/meminfo 有
-        # Balloon 行、/sys/module 里有 hv_balloon —— 这种情况别再报"裸机"。
-        hyper = "Hyper-V（按气球驱动推断）"
+        hyper = {"hv_balloon": "Hyper-V", "vmw_balloon": "VMware",
+                 "virtio_balloon": "VirtIO（按驱动推断）"}.get(bname, "未知虚拟化平台")
     info = VirtInfo(balloon=balloon, balloon_name=bname)
     if hyper:
         info.is_vm = True
@@ -253,10 +240,7 @@ def virt_info() -> VirtInfo:
         if balloon:
             info.title = f"虚拟机（{hyper}）· 气球驱动已就位（{bname}）"
             info.note = (
-                "气球能把这台 VM 里闲置的内存交还宿主，省的是**你宿主账号上的**内存。"
-                "注意顺序：宿主只收「客户机上空闲的页」，所以 JVM 死死占着 -Xmx 不放时，"
-                "气球根本没东西可收（`actual` 会一直是上限）。要让气球有效，先把堆切成 elastic，"
-                "JVM 才会把页还给客户机系统，气球再把这些页还给宿主。"
+                "弹性堆让 JVM 有余地归还闲置页；检测到驱动不代表宿主已开启动态内存或实际发生了回收。"
             )
             info.howto = _BALLOON_PEER.get(bname, "已检测到气球驱动。")
         else:
@@ -369,24 +353,13 @@ def _parse_heap_info(text: str) -> dict[str, Any]:
 
 
 def configured_xms(inst: Any) -> int:
-    """从启动参数里读实际生效的 ``-Xms``（有多个时按 JVM 规则取最后一个）。"""
-    flags = list((inst.meta.launcher or {}).get("jvm_flags") or [])
-    value = parse_size(inst.meta.memory)
-    for flag in flags:
-        if flag.startswith("-Xms"):
-            got = parse_size(flag[4:])
-            if got:
-                value = got
-    return value
+    """下次启动会使用的初始堆。"""
+    heap = parse_size(inst.meta.memory)
+    return elastic_xms(heap) if mode_of(inst) == "elastic" else heap
 
 
 def mode_of(inst: Any) -> str:
-    """当前是钉死堆还是弹性堆。"""
-    mode = str(getattr(inst.meta, "memory_mode", "") or "").strip().lower()
-    if mode in ("pinned", "elastic"):
-        return mode
-    # 老实例没有这个字段：按实际参数推断，别直接改它的行为
-    return "elastic" if configured_xms(inst) < parse_size(inst.meta.memory) else "pinned"
+    return "elastic" if inst.meta.memory_mode == "elastic" else "pinned"
 
 
 def live(inst: Any) -> dict[str, Any]:
@@ -464,26 +437,7 @@ def gc(inst: Any, *, timeout: float = 15.0) -> dict[str, Any]:
 def elastic_xms(heap_mb: int) -> int:
     """弹性模式的初始堆：25%，但不少于 512 MB，且按 128 MB 对齐。"""
     target = max(512, int(heap_mb * 0.25))
-    return max(512, (target // 128) * 128)
-
-
-def flags_for(mode: str, heap_mb: int, hw: tuning.Hardware | None = None) -> list[str]:
-    """按模式生成一整套 JVM 参数（在 Aikar 基线上加/减）。"""
-    base = tuning.jvm_flags(hw, heap_mb)
-    if mode != "elastic":
-        return base
-    xms = elastic_xms(heap_mb)
-    soft = max(512, (int(heap_mb * 0.8) // 128) * 128)
-    # -Xms 放最前面：`Launcher.command()` 已经写了 `-Xms<memory> -Xmx<memory>`，
-    # 而 JVM 对重复的 -Xms/-Xmx 取**最后一个**，所以这里后写的才生效。
-    return [
-        f"-Xms{xms}M",
-        f"-XX:SoftMaxHeapSize={soft}M",
-        # 提交/释放的软阈值：空闲时 G1 会把整块 region 还给操作系统
-        "-XX:MaxHeapFreeRatio=25",
-        "-XX:MinHeapFreeRatio=10",
-        "-XX:+ShrinkHeapInSteps",
-    ] + [f for f in base if not f.startswith("-Xms")]
+    return min(heap_mb, max(512, (target // 128) * 128))
 
 
 def apply(inst: Any, mode: str, *, log=print) -> list[str]:
@@ -495,14 +449,11 @@ def apply(inst: Any, mode: str, *, log=print) -> list[str]:
     if heap <= 0:
         raise ValueError("这个实例没有配堆大小（meta.memory 是空的）")
     old = mode_of(inst)
-    inst.meta.launcher["jvm_flags"] = flags_for(mode, heap)
     inst.meta.memory_mode = mode
     inst.save()
     changes = [f"堆模式：{old} → {mode}"]
     if mode == "elastic":
-        changes.append(f"-Xms 从 {heap} MB 降到 {elastic_xms(heap)} MB，"
-                       f"SoftMaxHeapSize={max(512, (int(heap * 0.8) // 128) * 128)} MB，"
-                       "空闲时 G1 会把整块 region 还给系统")
+        changes.append(f"初始堆 -Xms：{elastic_xms(heap)} MB；堆上限不变。")
     else:
         changes.append(f"-Xms 回到 {heap} MB（等于 -Xmx：GC 不再扩堆，TPS 更稳，但内存不还）")
     changes.append("改的是启动参数，下次启动生效。")
@@ -531,8 +482,7 @@ def advice(inst: Any, *, live_data: dict[str, Any] | None = None) -> list[dict[s
             "detail": (f"现在提交了 {committed:.0f} MB，实际只用 {used:.0f} MB。"
                        "因为 -Xms 等于 -Xmx，G1 没有权限把空闲 region 还回去 —— "
                        "任务管理器里那个数字会一直保持。"),
-            "fix": "切成弹性堆：-Xms 降到 25%，加 SoftMaxHeapSize 与 MaxHeapFreeRatio，"
-                   "闲置时内存会降下来。代价是负载上来时要重新扩堆。",
+            "fix": "切成弹性堆：降低 -Xms，并让 G1 定期检查能否归还闲置内存。",
         })
     if mode == "elastic" and pct_max >= 85:
         out.append({
@@ -571,10 +521,8 @@ def advice(inst: Any, *, live_data: dict[str, Any] | None = None) -> list[dict[s
         if mode == "pinned" and heap >= 2048:
             out.append({
                 "id": "memory_balloon_pinned", "level": "warn", "auto": "memory_elastic",
-                "title": f"气球在场（{vm.get('balloon_name')}），但堆被钉在 {heap} MB —— 气球没东西可收",
-                "detail": (f"这台是虚拟机（{vm.get('hypervisor')}），驱动已经就位。但气球只收"
-                           "**客户机上空闲的页**；-Xms == -Xmx 时 JVM 把整份堆攥在手里，"
-                           "宿主来要内存也只能干看着，`actual` 会一直顶在上限。"),
+                "title": f"检测到气球驱动（{vm.get('balloon_name')}），但 JVM 堆下限等于上限",
+                "detail": "JVM 无法将堆缩到下限以下，可能减少客户机可归还给宿主的空闲内存。",
                 "fix": "先把堆切成 elastic（JVM 会把页还给客户机），气球才可能把这些页还宿主。",
             })
         else:
@@ -611,24 +559,25 @@ _BALLOON_HOST_HINT = {
 }
 
 
-def balloon_plan(settings: Settings, *, instance: str | None = None) -> dict:
-    """给一台机器上"气球到底怎么调"一张具体清单（宿主侧一条命令、客户机侧一个 JVM 参数）。"""
+def balloon_plan() -> dict:
+    """查询气球状态、操作能力和部署提示。"""
     info = virt_info()
+    report = {"virt": info.as_dict(), "driver": driver_status(info)}
     plan: list[dict] = []
     if not info.is_vm:
         return {
-            "virt": info.as_dict(),
+            **report,
             "steps": [],
             "why": "这台不是虚拟机，气球驱动在这里没有意义（它只在虚拟化下由宿主控制）。",
         }
     if not info.balloon:
         plan.append({
             "side": "客户机",
-            "title": "先把气球驱动装上",
-            "detail": "内核里有 virtio_balloon / hv_balloon / vmw_balloon 才能谈回收。",
-            "cmd": "modprobe virtio_balloon   # 多数云镜像已内置；装好后 /sys/module 里能看到",
+            "title": "核对宿主的气球设备和客户机驱动",
+            "detail": info.howto,
+            "cmd": "",
         })
-        return {"virt": info.as_dict(), "steps": plan, "why": "没检测到气球驱动，先装再调。"}
+        return {**report, "steps": plan, "why": "未检测到气球驱动；请核对宿主配置与客户机驱动。"}
     host, hint = _BALLOON_HOST_HINT.get(
         info.balloon_name, ("虚拟机宿主", "按你的虚拟化平台看内存回收统计")
     )
@@ -636,8 +585,8 @@ def balloon_plan(settings: Settings, *, instance: str | None = None) -> dict:
     plan.append({
         "side": "客户机",
         "title": "JVM 别把堆钉死（关键一步）",
-        "detail": "气球只回收客户机里没人用的页。堆用 -Xms==-Xmx 钉满时，空闲页都在 JVM 手里，气球收不到。",
-        "cmd": "mcauto memory --elastic <服务器名>",
+        "detail": "降低初始堆为 JVM 归还闲置页留出空间；宿主是否回收仍取决于虚拟化平台。",
+        "cmd": "mcauto balloon --apply --instance <服务器名>",
     })
     plan.append({
         "side": "客户机",
@@ -645,25 +594,102 @@ def balloon_plan(settings: Settings, *, instance: str | None = None) -> dict:
         "detail": "堆上限压到物理内存的 60%~70%，剩下留给内核页缓存和气球；否则一收就把 JVM 逼到 GC 抖动。",
         "cmd": "mcauto memory",
     })
-    return {"virt": info.as_dict(), "steps": plan, "why": ""}
+    return {**report, "steps": plan, "why": ""}
 
 
-
-
-def apply_balloon(settings: Settings, names: list[str] | None = None, *, log=print) -> dict:
-    """把气球方案里"客户机侧"那一步真的做掉：把指定（或全部）实例切成弹性堆。"""
+def apply_balloon(settings: Settings, instance: str | None = None, *, log=print) -> dict:
+    """切换指定实例（省略时为全部）。"""
     from . import manager
 
+    instances = [manager.get_instance(settings, instance)] if instance is not None else manager.list_instances(settings)
     done: list[str] = []
     skipped: list[str] = []
-    for inst in manager.list_instances(settings):
-        if names and inst.meta.name not in names:
-            continue
-        if inst.meta.memory_mode == "elastic":
+    for inst in instances:
+        if mode_of(inst) == "elastic":
             skipped.append(inst.meta.name)
             continue
-        inst.meta.memory_mode = "elastic"
-        inst.save()
+        apply(inst, "elastic", log=log)
         done.append(inst.meta.name)
-        log(f"  {inst.meta.name} → 弹性堆")
-    return {"ok": True, "elastic": done, "already": skipped}
+    return {"ok": True, "elastic": done, "already": skipped, "restart_required": bool(done)}
+
+
+BALLOON_UNINSTALL_CONFIRMATION = "balloon-unload-v1"
+BALLOON_UNINSTALL_NOTICE = (
+    "卸载前请确认服务商允许此操作。各服务商条款不同，违规可能导致停机、暂停服务或封禁账号；"
+    "卸载也可能导致动态内存失效、内存不足或业务中断。请先备份并确认有恢复入口。"
+    "因违反服务条款或卸载驱动造成的处罚和损失由操作者承担；在法律允许的范围内，mcauto 不承担责任。"
+)
+_DRIVER_MODULES = {"virtio_balloon", "hv_balloon", "vmw_balloon"}
+_DRIVER_LOCK = Lock()
+
+
+def _driver_tool(action: str) -> str | None:
+    return shutil.which("modprobe" if action == "install" else "rmmod", path="/usr/sbin:/sbin:/usr/bin:/bin")
+
+
+def _module_loaded(module: str) -> bool:
+    return any(fields[0] == module for line in Path("/proc/modules").read_text().splitlines()
+               if (fields := line.split(maxsplit=1)))
+
+
+def driver_status(info: VirtInfo | None = None) -> dict[str, Any]:
+    linux = sys.platform.startswith("linux")
+    out = {"linux": linux, "module": "", "loaded": False, "can_install": False,
+           "can_uninstall": False, "reason": "", "disclaimer": BALLOON_UNINSTALL_NOTICE,
+           "confirmation": BALLOON_UNINSTALL_CONFIRMATION}
+    if not linux:
+        out["reason"] = "请按服务商或虚拟化平台指引管理客户机驱动。"
+        return out
+    info = info or virt_info()
+    hyper = info.hypervisor.lower()
+    module = info.balloon_name if info.balloon_name in _DRIVER_MODULES else ""
+    if not module:
+        if "kvm" in hyper or "proxmox" in hyper:
+            module = "virtio_balloon"
+        elif hyper == "hyper-v":
+            module = "hv_balloon"
+        elif hyper == "vmware":
+            module = "vmw_balloon"
+    if not info.is_vm or not module or "wsl" in hyper:
+        out["reason"] = "只自动管理可明确识别的 KVM/Proxmox、Hyper-V 或 VMware 专用气球模块。"
+        return out
+    out["module"] = module
+    try:
+        loaded = _module_loaded(module)
+    except OSError:
+        out["reason"] = "无法读取 Linux 内核模块状态。"
+        return out
+    out["loaded"] = loaded
+    action = "uninstall" if loaded else "install"
+    if info.balloon and info.balloon_name == module and not loaded:
+        out["reason"] = "气球驱动可能内建于内核，不能卸载。"
+    elif os.geteuid() != 0 or not _driver_tool(action):
+        out["reason"] = "需要管理员权限和系统模块管理工具；不会自动提权。"
+    else:
+        out[f"can_{action}"] = True
+    return out
+
+
+def change_balloon_driver(action: str, *, confirmation: str = "") -> dict:
+    if action not in ("install", "uninstall"):
+        raise ValueError("气球驱动操作无效。")
+    if action == "uninstall" and confirmation != BALLOON_UNINSTALL_CONFIRMATION:
+        raise ValueError(BALLOON_UNINSTALL_NOTICE)
+    with _DRIVER_LOCK:
+        status = driver_status()
+        tool = _driver_tool(action) if status["linux"] else None
+        module = status["module"]
+        if not status[f"can_{action}"] or not tool or module not in _DRIVER_MODULES:
+            raise RuntimeError(status["reason"] or "当前模块状态不支持此操作。")
+        options = ["--ignore-install"] if action == "install" else []
+        try:
+            subprocess.run([tool, *options, "--", module], check=True, capture_output=True,
+                           text=True, errors="replace", timeout=15)
+            if _module_loaded(module) != (action == "install"):
+                raise RuntimeError("命令已返回，但未能确认内核模块状态；请检查系统日志。")
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(f"内核模块操作失败：{(exc.stderr or '').strip() or exc.returncode}") from exc
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(f"无法完成内核模块操作：{exc}") from exc
+        return {"ok": True, "detail": "模块已加载；是否回收由宿主决定。" if action == "install"
+                else "模块已卸载；重启或系统自动加载后可能恢复。"}

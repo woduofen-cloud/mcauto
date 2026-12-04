@@ -18,7 +18,7 @@
 #![deny(unsafe_code)]
 
 
-// 配色与尺寸的单一来源（由 mcauto/shared/theme.json 生成）
+// 配色与尺寸的单一来源：仓库根目录的 shared/theme.json。
 mod theme_gen;
 
 use std::collections::HashMap;
@@ -225,6 +225,7 @@ struct State {
     /// 「数据目录」卡里那个手填路径的输入框。放 State 而不是快照里，
     /// 是因为 TextEdit 要能被 on_edit 原地改，而快照每 1.5 秒就被整个换掉。
     dd_path: TextEdit,
+    balloon_confirm: bool,
 }
 
 
@@ -293,6 +294,8 @@ fn tab_fetches_legacy(tab: usize) -> &'static [(&'static str, &'static str)] {
             ("detail", "/api/instances/{name}"),
             ("props", "/api/instances/{name}/properties"),
             ("update", "/api/update"),
+            #[cfg(target_os = "linux")]
+            ("balloon", "/api/memory/balloon"),
         ],
         7 => &[("search", "/api/search?q=optimized&limit=12&sort=downloads")],
         8 => &[("tasks", "/api/tasks")],
@@ -1130,6 +1133,36 @@ fn page_host(snap: &Shared, t: &tok::Theme, accent: Color) -> El {
         .child(card("h-backup", t, "备份与策略", "", accent, 404.0, right))])
 }
 
+fn card_balloon(snap: &Shared, st: &State, t: &tok::Theme, accent: Color) -> El {
+    let Some(page) = page_of(snap, "balloon") else {
+        return card("st-balloon", t, "气球驱动", "", accent, 820.0, vec![note(t, "暂未读取到驱动状态。")]);
+    };
+    let driver = &page["driver"];
+    let mut rows = vec![note(t, &s_of(&page["virt"], "title")), note(t, &s_of(driver, "reason"))];
+    if driver["can_install"].as_bool() == Some(true) {
+        rows.push(chip("安装（加载模块）", false, t, accent).on_press(|s: &mut State| {
+            s.queue_cmd("/api/memory/balloon/driver", r#"{"action":"install"}"#, "加载气球模块");
+        }));
+    }
+    if driver["can_uninstall"].as_bool() == Some(true) {
+        if st.balloon_confirm {
+            let disclaimer = s_of(driver, "disclaimer");
+            if !disclaimer.is_empty() {
+                rows.push(text(disclaimer).color(t.text_secondary).wrap());
+                let body = serde_json::json!({"action":"uninstall", "confirmation":driver["confirmation"]}).to_string();
+                rows.push(chip("已阅读，确认卸载", true, t, accent).on_press(move |s: &mut State| {
+                    s.balloon_confirm = false;
+                    s.queue_cmd("/api/memory/balloon/driver", &body, "卸载气球模块");
+                }));
+            }
+            rows.push(chip("取消", false, t, accent).on_press(|s: &mut State| s.balloon_confirm = false));
+        } else {
+            rows.push(chip("卸载模块…", false, t, accent).on_press(|s: &mut State| s.balloon_confirm = true));
+        }
+    }
+    card("st-balloon", t, "气球驱动", "", accent, 820.0, rows)
+}
+
 fn page_settings(snap: &Shared, st: &State, t: &tok::Theme, accent: Color, server: Option<&Server>) -> El {
     let Some(srv) = server else { return need_server(t) };
     let mut inst = vec![
@@ -1192,7 +1225,7 @@ fn page_settings(snap: &Shared, st: &State, t: &tok::Theme, accent: Color, serve
     } else {
         upd.push(empty(t, "还没查过更新。"));
     }
-    page_root(vec![
+    let mut cards = vec![
         row()
             .w_full()
             .gap(12.0)
@@ -1202,8 +1235,12 @@ fn page_settings(snap: &Shared, st: &State, t: &tok::Theme, accent: Color, serve
         // 数据目录与卸载各自占一整行：并排放两张大卡片会超出内容宽，
         // 右半部分被刻度栏挤出去（用户报的"侧栏挡住主页面"就是这么来的）。
         row().w_full().child(card_datadir(snap, st, t, accent)),
-        row().w_full().child(card_uninstall(t, accent)),
-    ])
+    ];
+    if cfg!(target_os = "linux") {
+        cards.push(row().w_full().child(card_balloon(snap, st, t, accent)));
+    }
+    cards.push(row().w_full().child(card_uninstall(t, accent)));
+    page_root(cards)
 }
 
 fn page_discover(snap: &Shared, t: &tok::Theme, accent: Color) -> El {
@@ -1616,7 +1653,7 @@ fn demo_pages() -> HashMap<String, Value> {
                      "note": "", "howto": ""},
             "steps": [
                 {"side": "宿主", "title": "开启动态内存", "detail": "Proxmox / virsh 里把 balloon 调到内存的 80%，留 20% 给回收。", "cmd": ""},
-                {"side": "客户机", "title": "JVM 别把堆钉死", "detail": "堆用 -Xms==-Xmx 钉满时，空闲页都在 JVM 手里，气球收不到。", "cmd": "mcauto memory --elastic"},
+                {"side": "客户机", "title": "降低 JVM 初始堆", "detail": "弹性堆让 JVM 有余地归还闲置内存。", "cmd": "mcauto balloon --apply --instance <服务器名>"},
                 {"side": "客户机", "title": "留出可回收余量", "detail": "堆上限压到物理内存的 60%~70%。", "cmd": "mcauto memory"}
             ],
             "why": ""
@@ -1690,8 +1727,9 @@ fn http_post_json(path: &str, body: &str) -> Result<(u16, String), String> {
 fn http_post_json_timeout(path: &str, body: &str, secs: u64) -> Result<(u16, String), String> {
     let mut stream = TcpStream::connect("127.0.0.1:8413").map_err(|e| format!("连不上面板：{e}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(secs)));
+    let balloon_header = if path == "/api/memory/balloon/driver" { "X-Mcauto-Balloon: 1\r\n" } else { "" };
     let req = format!(
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:8413\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:8413\r\nContent-Type: application/json\r\n{balloon_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
@@ -4106,6 +4144,7 @@ fn main() {
                 seen_tab: usize::MAX,
                 static_mode,
                 dd_path: TextEdit::new(&datadir_seed()),
+                balloon_confirm: false,
             };
             // 页面轮询线程读的是 State.focus；用 MCAUTO_CLIENT_TAB 直接落到某页时没人点过页签，
             // focus 还停在 (0,0) → 轮询器以为在看控制台，永远不拉数据。这里先对齐。

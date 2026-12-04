@@ -82,7 +82,8 @@ class Launcher:
     jvm_flags: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
-    def command(self, java: Path | str, memory: str, *, extra: list[str] | None = None) -> list[str]:
+    def command(self, java: Path | str, memory: str, *, extra: list[str] | None = None,
+                elastic: bool = False) -> list[str]:
         """拼 argv。堆统一写成 ``-Xms<MB>M`` / ``-Xmx<MB>M``。
 
         ``memory`` 是自由文本（CLI、面板、向导都让人手打），所以先规范化：
@@ -96,9 +97,17 @@ class Launcher:
         # 把堆调小之后会变成 "Initial heap size set to a larger value than the
         # maximum heap size"，等于把一句配置错误翻译成了天书。
         flags = [f for f in (*self.jvm_flags, *(extra or [])) if not _is_heap_flag(f)]
+        initial = heap
+        if elastic:
+            from .memory import elastic_xms
+
+            initial = f"{elastic_xms(int(heap[:-1]))}M"
+            overrides = ("-XX:MinHeapFreeRatio=", "-XX:MaxHeapFreeRatio=", "-XX:G1PeriodicGCInterval=")
+            flags = [f for f in flags if not f.startswith(overrides) and f != "-XX:+AlwaysPreTouch"]
+            flags += ["-XX:MinHeapFreeRatio=10", "-XX:MaxHeapFreeRatio=25", "-XX:G1PeriodicGCInterval=60000"]
         argv: list[str] = [
             str(java),
-            f"-Xms{heap}",
+            f"-Xms{initial}",
             f"-Xmx{heap}",
             *flags,
             *self.args,

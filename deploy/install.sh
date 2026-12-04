@@ -31,6 +31,7 @@ if ! "$MC_HOME/.venv/bin/pip" install -q "${REPO_DIR}[web]" 2>/dev/null; then
   "$MC_HOME/.venv/bin/pip" install -q "$REPO_DIR"
   "$MC_HOME/.venv/bin/pip" install -q "fastapi>=0.110" "uvicorn>=0.27"
 fi
+printf '%s\n' 'mcauto-managed-venv-v1' > "$MC_HOME/.venv/.mcauto-managed-install"
 ln -sf "$MC_HOME/.venv/bin/mcauto" /usr/local/bin/mcauto
 chown -R "$MC_USER:$MC_USER" "$MC_HOME/.venv"
 

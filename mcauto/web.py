@@ -393,6 +393,7 @@ def create_app(
     settings = settings or load_settings()
     _start_update_probe(settings)
     token = os.environ.get("MCAUTO_TOKEN", "").strip()
+    balloon_admin = os.environ.get("MCAUTO_BALLOON_ADMIN") == "1"
     tasks = Tasks()
     pool = RconPool()
     cpu_total = os.cpu_count() or 1
@@ -506,7 +507,10 @@ def create_app(
     @app.get("/api/uninstall/plan")
     def api_uninstall_plan(purge_data: bool = False) -> dict[str, Any]:
         """卸载计划：要删哪些目录、多大。"""
-        return uninstall_mod.plan(settings, purge_data=purge_data)
+        try:
+            return uninstall_mod.plan(settings, purge_data=purge_data)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/uninstall")
     def api_uninstall(body: dict | None = None) -> dict[str, Any]:
@@ -515,7 +519,10 @@ def create_app(
         不在这里直接删：Windows 上正在被占用的目录删不掉，脚本要等本进程没了才能动手。
         """
         purge = bool((body or {}).get("purge_data"))
-        script = uninstall_mod.launch(settings, purge_data=purge)
+        try:
+            script = uninstall_mod.launch(settings, purge_data=purge)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"ok": True, "script": str(script), "purge_data": purge}
 
     @app.get("/api/geekbench")
@@ -565,14 +572,43 @@ def create_app(
 
 
     @app.get("/api/memory/balloon")
-    def api_balloon() -> dict[str, Any]:
-        s = settings
-        return memory_mod.balloon_plan(s)
+    def api_balloon(request: Request) -> dict[str, Any]:
+        plan = memory_mod.balloon_plan()
+        if plan["driver"]["linux"] and not _balloon_local(request):
+            plan["driver"].update(can_install=False, can_uninstall=False,
+                                  reason="驱动操作需启用 MCAUTO_BALLOON_ADMIN=1 并从本机直连；也可登录服务器使用 CLI。")
+        return plan
 
 
     @app.post("/api/memory/balloon")
-    def api_balloon_apply() -> dict[str, Any]:
-        return memory_mod.apply_balloon(settings)
+    def api_balloon_apply(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        instance = (body or {}).get("instance")
+        if instance is not None and (not isinstance(instance, str) or not instance.strip()):
+            raise HTTPException(status_code=400, detail="实例名不能为空。")
+        try:
+            return memory_mod.apply_balloon(settings, instance)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def _balloon_local(request: Request) -> bool:
+        loopback = {"127.0.0.1", "::1"}
+        origin = request.headers.get("origin")
+        return (balloon_admin and request.client is not None and request.client.host in loopback
+                and request.url.hostname in loopback | {"localhost"}
+                and (origin is None or origin == f"{request.url.scheme}://{request.url.netloc}"))
+
+    @app.post("/api/memory/balloon/driver")
+    def api_balloon_driver(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+        if not _balloon_local(request) or request.headers.get("x-mcauto-balloon") != "1":
+            raise HTTPException(status_code=403, detail="驱动操作需启用 MCAUTO_BALLOON_ADMIN=1 并从本机直连。")
+        try:
+            return memory_mod.change_balloon_driver(body.get("action"), confirmation=body.get("confirmation", ""))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
     @app.post("/api/shutdown")
@@ -1254,6 +1290,8 @@ def create_app(
             backup_mod.restore(inst, file)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"ok": True, "file": file}

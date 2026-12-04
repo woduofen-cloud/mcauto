@@ -788,6 +788,8 @@ def cmd_memory(args, settings: Settings) -> int:
 
     for name in names:
         inst = manager.get_instance(settings, name)
+        if args.mode:
+            memory.apply(inst, args.mode, log=(lambda *_: None) if args.json else print)
         data = memory.live(inst)
 
         if args.json:
@@ -825,10 +827,6 @@ def cmd_memory(args, settings: Settings) -> int:
                   f"省下 {got['freed_mb']:.0f} MB")
             print(f"       {got['note']}")
 
-        if args.mode:
-            changes = memory.apply(inst, args.mode)
-            for line in changes:
-                print(f"  已改：{line}")
     return 0
 
 
@@ -1156,8 +1154,12 @@ def build_parser() -> argparse.ArgumentParser:
     data_p.set_defaults(func=cmd_datadir)
 
     bal = sub.add_parser("balloon", help="气球驱动：能否真回收内存、怎么调")
-    bal.add_argument("--instance", default=None, help="只看某一台（默认全部）")
-    bal.add_argument("--apply", action="store_true", help="把实例切成弹性堆（气球的前提）")
+    bal.add_argument("--instance", help="只调整指定实例的 JVM 堆（配合 --apply）")
+    actions = bal.add_mutually_exclusive_group()
+    actions.add_argument("--apply", action="store_true", help="切成弹性堆，下次启动生效")
+    if sys.platform.startswith("linux"):
+        actions.add_argument("--install-driver", action="store_true", help="加载已有的 Linux 气球模块")
+        actions.add_argument("--uninstall-driver", action="store_true", help="确认风险后卸载 Linux 气球模块")
     bal.set_defaults(func=cmd_balloon)
 
     gb = sub.add_parser("geekbench", help="跑 Geekbench（LeGeekbench，仅 Linux）；不带参数看历史")
@@ -1281,7 +1283,19 @@ def cmd_datadir(args, settings: Settings) -> int:
 
 def cmd_balloon(args, settings: Settings) -> int:
     """气球驱动：看清楚它现在能不能真回收内存，以及要怎么调。"""
-    plan = memory_mod.balloon_plan(settings, instance=getattr(args, "instance", None))
+    if args.instance is not None and not args.apply:
+        raise ValueError("--instance 只能与 --apply 一起使用。")
+    if getattr(args, "uninstall_driver", False):
+        print(memory_mod.BALLOON_UNINSTALL_NOTICE)
+        if input("输入 UNINSTALL 确认卸载：").strip() != "UNINSTALL":
+            print("已取消。")
+            return 1
+        print(memory_mod.change_balloon_driver("uninstall", confirmation=memory_mod.BALLOON_UNINSTALL_CONFIRMATION)["detail"])
+        return 0
+    if getattr(args, "install_driver", False):
+        print(memory_mod.change_balloon_driver("install")["detail"])
+        return 0
+    plan = memory_mod.balloon_plan()
     # VirtInfo.as_dict() 的形状：is_vm / hypervisor / balloon（bool）/ balloon_name / …
     # 这里以前按 {"vm": ..., "balloon": {"driver": ...}} 取，直接把 bool 当 dict 用了。
     virt = plan.get("virt") or {}
@@ -1292,6 +1306,8 @@ def cmd_balloon(args, settings: Settings) -> int:
     driver = virt.get("balloon_name") or ""
     shown = driver if virt.get("balloon") else "未检测到"
     print(f"虚拟化：{where}　气球驱动：{shown}")
+    if plan["driver"]["reason"]:
+        print(plan["driver"]["reason"])
     if plan.get("why"):
         print(plan["why"])
     steps = plan.get("steps") or []
@@ -1301,15 +1317,11 @@ def cmd_balloon(args, settings: Settings) -> int:
         print(f"   {step['detail']}")
         if step.get("cmd"):
             print(f"   $ {step['cmd']}")
-    if steps and args.apply:
-        print()
-        print("把客户机侧那一步做掉（切成弹性堆）…")
-        done = memory_mod.apply_balloon(settings, None, log=print)
-        print(f"新切弹性：{done['elastic'] or '（都已经是弹性）'}　本来弹性：{done['already']}")
-        print("重启对应服务器后生效。")
-    elif steps:
-        print()
-        print("加 --apply 会把切弹性堆那一步直接做掉。")
+    if args.apply:
+        done = memory_mod.apply_balloon(settings, args.instance, log=print)
+        print(f"新切弹性：{done['elastic']}；原已弹性：{done['already']}")
+        if done["restart_required"]:
+            print("对应实例下次启动时生效。")
     return 0
 
 

@@ -256,7 +256,7 @@ def install_pack(
     report.overrides_extracted = _extract_overrides(mrpack, target, side=side)
 
     # --- 清理上一版残留（只在显式要求时）---
-    if clean_removed:
+    if clean_removed and not report.files_failed:
         declared = {e.path.replace("\\", "/") for e in entries}
         removed = 0
         mods_dir = target / "mods"

@@ -240,6 +240,7 @@ def update_instance(
     workers: int | None = None,
     accept_eula: bool | None = None,
     force: bool = False,
+    clean_removed: bool = True,
     log: Callable[[str], None] = print,
 ) -> mrpack.Diff:
     """把实例更新到整合包的另一个（默认最新）版本。"""
@@ -310,9 +311,13 @@ def update_instance(
             workers=workers,
             progress=_progress_printer(),
             log=log,
-            clean_removed=True,
+            clean_removed=clean_removed,
         )
         log(f"    {report.summary()}")
+        if report.files_failed:
+            for path, err in report.failures[:10]:
+                log(f"        - {path}: {err}")
+            raise RuntimeError(f"更新未完成：{report.files_failed} 个文件下载失败，未更新版本记录。")
         meta.loader_version = launcher.version
         meta.launcher = {
             "kind": launcher.kind,
@@ -353,16 +358,17 @@ def install_vanilla_server(
     """非整合包：直接装 Paper/Purpur/原版。"""
     settings.ensure()
     kind = (kind or "paper").lower()
+    server_name = safe_name(name or f"{kind}-{mc_version}")
+    dest = Path(target_dir).expanduser().resolve() if target_dir else settings.server_dir(server_name)
+    if dest.exists() or dest.is_symlink():
+        raise RuntimeError(f"目标目录已存在：{dest}。请换一个名称或目录；已有实例请使用更新入口。")
     need_java = java_mod.required_java(mc_version)
     log(f"[1/3] 准备 Java（需要 {need_java}+，{kind} {mc_version}）…")
     java_exe, java_ver = java_mod.require_java(
         settings, need_java, auto_install=install_java, log=log
     )
     log(f"      使用 Java {java_ver}: {java_exe}")
-
-    server_name = safe_name(name or f"{kind}-{mc_version}")
-    dest = Path(target_dir).expanduser().resolve() if target_dir else settings.server_dir(server_name)
-    dest.mkdir(parents=True, exist_ok=True)
+    dest.mkdir(parents=True, exist_ok=False)
 
     log(f"[2/3] 安装 {kind} {mc_version} …")
     launcher = loaders.install_loader(
@@ -505,9 +511,12 @@ def _copy_pack_all(root: Path, dest: Path) -> dict:
     """服务端包：整包铺开，一个目录都不丢。
 
     整合包经常把自定义内容放在 `kubejs/`、`tacz/`、`trees/`、`runtime/` 这类不认识的目录里，
-    以前按白名单跳过会直接把服务端弄坏，现在只跳过纯客户端缓存（logs / crash-reports）。
+    跳过纯客户端缓存以及包装目录里未铺开的冲突文件。
     """
+    from .convert import WRAPPER_DIRS
+
     skip = {"logs", "crash-reports", "screenshots"}
+    skip |= {p.name.lower() for p in root.iterdir() if p.is_dir() and p.name.lower() in WRAPPER_DIRS}
     mods = 0
     dirs: dict[str, int] = {}
     for path in root.rglob("*"):

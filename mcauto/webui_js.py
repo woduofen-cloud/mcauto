@@ -2334,12 +2334,14 @@ function renderTools(keep) {
       <canvas id="perfcv"></canvas>
     </div>
     <div class="card reveal" style="margin-top:14px" id="memcard"><div class="empty">正在读 JVM 的内存账本…</div></div>
+    <div class="card reveal" style="margin-top:14px" id="ballooncard" hidden></div>
     <div class="card reveal" style="margin-top:14px" id="benchcard"><div class="empty">正在读跑分记录…</div></div>
     <div class="card reveal" style="margin-top:14px" id="auditcard"><div class="empty">正在扫最近一次启动的日志…</div></div>
     <div class="card reveal" style="margin-top:14px" id="gbcard"><div class="empty">正在读 Geekbench 记录…</div></div>`;
   paintTools();
   setTimeout(drawPerf, 40);
   loadMemory();
+  loadBalloon();
   loadBench();
   loadAudit();
   loadGb();
@@ -2979,8 +2981,8 @@ async function doVersion() {
 
 /* ------------------------------------------------------------ 任务 */
 /* ------------------------------------------------- 总体配色（与客户端同一套调色板） */
-/* 这六套就是原生客户端「配色」页里的六套，色值来自 mcauto/shared/theme.json，
-   客户端由 _gen_theme.py 生成 theme_gen.rs，网页这边直接读 CSS 里的 --p-*。 */
+/* 这六套就是原生客户端「配色」页里的六套，色值来自 shared/theme.json；
+   客户端使用 client/src/theme_gen.rs，网页直接读 CSS 里的 --p-*。 */
 const THEMES = [
   ['mirror', '镜面', '中性冷灰，最接近原版面板', ['#c9d3e0', '#7e8ca3', '#5a6472']],
   ['aurora', '极光', '紫青，默认，客户端同款', ['#a78bfa', '#22d3ee', '#7c5cff']],
@@ -3326,6 +3328,38 @@ async function loadMemory(silent) {
   paintMemory();
 }
 
+async function loadBalloon() {
+  const card = $('#ballooncard');
+  if (!card) return;
+  try {
+    const data = await api('/memory/balloon');
+    const driver = data.driver;
+    card.hidden = !driver?.linux;
+    if (card.hidden) return;
+    card.innerHTML = '<h3>气球驱动</h3><p>' + esc(data.virt.title) + '</p>'
+      + '<p>' + esc(driver.reason || data.virt.howto || '') + '</p>'
+      + (driver.can_install ? '<button class="btn sm" id="balloon-install">安装（加载模块）</button>' : '')
+      + (driver.can_uninstall ? '<p role="note">' + esc(driver.disclaimer) + '</p>'
+        + '<button class="btn sm" id="balloon-uninstall">卸载模块…</button>' : '');
+    const change = async (action) => {
+      if (action === 'uninstall' && !window.confirm(driver.disclaimer + '\n\n确认卸载气球模块？')) return;
+      card.querySelectorAll('button').forEach(button => { button.disabled = true; });
+      try {
+        const result = await api('/memory/balloon/driver', {method: 'POST',
+          headers: {...HDR, 'Content-Type': 'application/json', 'X-Mcauto-Balloon': '1'},
+          body: {action, confirmation: action === 'uninstall' ? driver.confirmation : ''}});
+        toast(result.detail, 'ok');
+      } catch (e) { toast(e.message, 'bad'); }
+      await loadBalloon();
+      await loadMemory(true);
+    };
+    if (driver.can_install) card.querySelector('#balloon-install').onclick = () => change('install');
+    if (driver.can_uninstall) card.querySelector('#balloon-uninstall').onclick = () => change('uninstall');
+  } catch (e) {
+    if (!card.hidden) card.textContent = '气球驱动状态读取失败：' + e.message;
+  }
+}
+
 function memBar(seg) {
   const total = seg.reduce((a, s) => a + s.w, 0) || 1;
   return '<span style="display:flex;height:14px;border-radius:7px;overflow:hidden;background:#141a26">'
@@ -3375,11 +3409,11 @@ function paintMemory() {
     + '<button class="btn ghost xs" onclick="loadMemory()">刷新</button></div>';
   if (!l.running) {
     card.innerHTML = head + '<div class="muted">服务器没在运行，读不到 JVM 的堆账本。配置：-Xms '
-      + l.xms_mb + ' MB / -Xmx ' + xmx + ' MB。</div>';
+      + l.xms_mb + ' MB / -Xmx ' + xmx + ' MB。</div>' + balRow + parRow;
     return;
   }
   if (!l.available) {
-    card.innerHTML = head + '<div class="muted">' + esc(l.note || '拿不到 jcmd 输出') + '</div>';
+    card.innerHTML = head + '<div class="muted">' + esc(l.note || '拿不到 jcmd 输出') + '</div>' + balRow + parRow;
     return;
   }
   const seg = [

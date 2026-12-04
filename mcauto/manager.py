@@ -393,7 +393,7 @@ class Instance:
         if not launcher.args:
             raise RuntimeError(f"{self.meta.name} 的启动参数为空，可能安装没完成")
         java = self.meta.java or "java"
-        return launcher.command(java, self.meta.memory, extra=extra_jvm)
+        return launcher.command(java, self.meta.memory, extra=extra_jvm, elastic=self.meta.memory_mode == "elastic")
 
     def fix_java(self, *, log=print) -> Path:
         """确保 meta.java 指向的 java 还在，且主版本正好是 MC 要的那个。
