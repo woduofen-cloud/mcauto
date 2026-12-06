@@ -19,14 +19,17 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 import time
 import zipfile
+import zlib
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
 
 from .policy import DEFAULT_BACKUP_GLOBS, Policy
 
 BACKUP_DIR = "backups"
+_RESTORE_PREFIX = ".mcauto-restore-"
 SKIP_NAMES = {"session.lock"}
 # 这些目录在备份里没有意义：日志能删、缓存会重建，塞进来只是让 zip 变大
 SKIP_DIRS = {"logs", "backups", "crash-reports", "cache", ".cache", "libraries", "versions"}
@@ -49,7 +52,7 @@ def _walk_globs(root: Path, globs: tuple[str, ...]) -> list[Path]:
         if path.name in SKIP_NAMES:
             return
         rel_parts = path.relative_to(root).parts
-        if rel_parts and rel_parts[0] in SKIP_DIRS:
+        if rel_parts and (rel_parts[0] in SKIP_DIRS or rel_parts[0].startswith(_RESTORE_PREFIX)):
             return
         seen.add(path)
 
@@ -88,6 +91,7 @@ def create(
     log=print,
     reason: str = "manual",
     announce: bool = True,
+    strict: bool = False,
 ) -> Path | None:
     """给一个实例打一份备份，返回 zip 路径。
 
@@ -141,6 +145,8 @@ def create(
                 try:
                     zf.write(path, arcname)
                 except (OSError, PermissionError) as exc:
+                    if strict:
+                        raise
                     # 单个文件读不了（正被独占）不该让整份备份报废，
                     # 但要记下来，还原前用户有权知道少了什么
                     warnings.append(f"{arcname}: {exc}")
@@ -240,8 +246,62 @@ def _restore_targets(zf: zipfile.ZipFile, root: Path) -> list[tuple[zipfile.ZipI
         dest = (root / name).resolve()
         if dest == root or not dest.is_relative_to(root):
             raise ValueError(f"备份内的路径不在实例目录内：{info.filename!r}")
+        if dest.relative_to(root).parts[0].startswith(_RESTORE_PREFIX):
+            raise ValueError(f"备份内包含还原临时目录：{info.filename!r}")
         targets.append((info, dest))
     return targets
+
+
+class _RestoreRollbackError(RuntimeError):
+    pass
+
+
+def _apply_restore(root: Path, staged: Path, originals: Path) -> None:
+    """已完整解压；替换文件失败时还原原文件，移除本次新增项。"""
+    applied: list[tuple[Path, Path | None]] = []
+    new_dirs: list[Path] = []
+    try:
+        for src in sorted(staged.rglob("*")):
+            rel = src.relative_to(staged)
+            dest = root / rel
+            if src.is_dir():
+                if not dest.is_dir():
+                    dest.mkdir()
+                    new_dirs.append(dest)
+                continue
+
+            original = None
+            if dest.exists():
+                if not dest.is_file():
+                    raise IsADirectoryError(str(dest))
+                original = originals / rel
+                original.parent.mkdir(parents=True, exist_ok=True)
+                if os.name != "nt":
+                    shutil.copymode(dest, src)
+            applied.append((dest, original))
+            if original is not None:
+                os.replace(dest, original)
+            os.replace(src, dest)
+    except BaseException:
+        failures = []
+        for dest, original in reversed(applied):
+            try:
+                if original is None:
+                    dest.unlink(missing_ok=True)
+                elif original.exists():
+                    os.replace(original, dest)
+            except OSError as exc:
+                failures.append(str(exc))
+        for directory in reversed(new_dirs):
+            try:
+                directory.rmdir()
+            except OSError as exc:
+                failures.append(str(exc))
+        if failures:
+            raise _RestoreRollbackError(
+                f"还原失败且未完全回滚；恢复文件保留在 {originals.parent}：{'; '.join(failures)}"
+            )
+        raise
 
 
 def restore(
@@ -266,31 +326,49 @@ def restore(
     if getattr(inst, "running", False):
         raise RuntimeError("服务器还在运行，先 stop 再还原")
 
-    restored = 0
-    with zipfile.ZipFile(archive) as zf:
-        targets = _restore_targets(zf, root)
+    work = None
+    keep_work = False
+    try:
+        work = Path(tempfile.mkdtemp(prefix=_RESTORE_PREFIX, dir=root))
+        staged = work / "staged"
+        staged.mkdir()
+        restored = 0
+        try:
+            with zipfile.ZipFile(archive) as zf:
+                for info, dest in _restore_targets(zf, root):
+                    src = staged / dest.relative_to(root)
+                    if info.is_dir():
+                        src.mkdir(parents=True, exist_ok=True)
+                        continue
+                    src.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info) as entry, src.open("xb") as out:
+                        shutil.copyfileobj(entry, out)
+                    restored += 1
+        except (zipfile.BadZipFile, EOFError, RuntimeError, zlib.error) as exc:
+            raise ValueError(f"无法解压备份 {safe_name}：{exc}") from exc
         if safety:
             try:
                 pol = Policy.from_dict(getattr(getattr(inst, "meta", None), "policy", None))
                 pol.backup_while_running = False
                 pol.backup_keep = 0
-                made = create(inst, policy=pol, log=log, reason="还原前快照")
-                if made:
-                    log(f"  · 还原前快照：{made.name}")
-            except Exception as exc:  # noqa: BLE001
-                log(f"  [warn] 还原前快照失败（{exc}），继续还原")
+                made = create(inst, policy=pol, log=log, reason="还原前快照", strict=True)
+            except Exception as exc:
+                raise RuntimeError(f"还原前快照失败，已取消还原：{exc}") from exc
+            if made:
+                log(f"  · 还原前快照：{made.name}")
 
-        for info, dest in targets:
-            if info.is_dir():
-                dest.mkdir(parents=True, exist_ok=True)
-                continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info) as src, dest.open("wb") as dst:
-                shutil.copyfileobj(src, dst)
-            restored += 1
+        if getattr(inst, "running", False):
+            raise RuntimeError("服务器还在运行，先 stop 再还原")
+        _apply_restore(root, staged, work / "originals")
+    except _RestoreRollbackError:
+        keep_work = True
+        raise
+    except OSError as exc:
+        raise RuntimeError(f"还原失败：{exc}") from exc
+    finally:
+        if work is not None and not keep_work:
+            shutil.rmtree(work, ignore_errors=True)
     log(f"  ✓ 已还原 {restored} 个文件 ← {safe_name}")
-    if archive.stat().st_size == 0:
-        log("  [warn] 这份备份是 0 字节，什么都没还原出来")
     return archive
 
 

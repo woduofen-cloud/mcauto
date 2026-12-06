@@ -115,13 +115,10 @@ class Launcher:
         return argv
 
 
-def _args_file(dir: Path, loader_path: str) -> Path | None:
-    suffix = "win_args.txt" if os.name == "nt" else "unix_args.txt"
-    base = dir / "libraries" / Path(loader_path)
-    if not base.is_dir():
-        return None
-    hits = sorted(base.glob(f"*/{suffix}"))
-    return hits[-1] if hits else None
+def _args_file(directory: Path, installer_rel: str) -> Path | None:
+    name = "win_args.txt" if os.name == "nt" else "unix_args.txt"
+    path = directory / "libraries" / Path(installer_rel).parent / name
+    return path if path.is_file() else None
 
 
 def _run_installer(java: Path, installer: Path, server_dir: Path, *, log) -> str:
@@ -206,7 +203,11 @@ def install_fabric(
     url = f"{FABRIC_META}/versions/loader/{mc_version}/{loader_version}/{installer}/server/jar"
     launch_jar = server_dir / "fabric-server-launch.jar"
     log(f"  下载 Fabric 服务端启动器（loader {loader_version} / installer {installer}）")
-    http.download(url, launch_jar, timeout=180, label="fabric-server-launch.jar")
+    # 此端点没有校验和；直接用固定目标会把已有旧版当成缓存命中。
+    with tempfile.TemporaryDirectory(prefix=".fabric-", dir=server_dir) as work:
+        staged = Path(work) / launch_jar.name
+        http.download(url, staged, timeout=180, label=launch_jar.name)
+        staged.replace(launch_jar)
 
     # 顺手把原版服务端也备好，避免首次启动时才去下、卡在别人的超时上。
     vanilla_dir = server_dir
@@ -286,9 +287,7 @@ def install_neoforge(
     )
     _run_installer(java, installer, server_dir, log=log)
 
-    args_file = _args_file(server_dir, "net/neoforged/neoforge") or _args_file(
-        server_dir, "net/neoforged/forge"
-    )
+    args_file = _args_file(server_dir, rel)
     if args_file is None:
         raise RuntimeError(
             "NeoForge 安装器跑完了但没找到 unix_args.txt/win_args.txt。"
@@ -322,7 +321,7 @@ def install_forge(
     )
     _run_installer(java, installer, server_dir, log=log)
 
-    args_file = _args_file(server_dir, "net/minecraftforge/forge")
+    args_file = _args_file(server_dir, rel)
     if args_file is None:
         raise RuntimeError("Forge 安装器跑完但没找到 unix_args.txt/win_args.txt")
     rel_args = args_file.relative_to(server_dir).as_posix()

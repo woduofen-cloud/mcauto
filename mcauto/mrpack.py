@@ -21,15 +21,15 @@ Presence Footsteps 这类纯客户端 mod）必须跳过，否则 Forge/NeoForge
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
-import tempfile
 import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, Callable, Iterable
+from pathlib import Path, PureWindowsPath
+from typing import Any, Callable
 
 from . import http
 
@@ -153,6 +153,22 @@ class _ByteReporter:
 
 
 @dataclass
+class Diff:
+    added: list[str] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+
+    @property
+    def empty(self) -> bool:
+        return not (self.added or self.changed or self.removed)
+
+    def describe(self) -> str:
+        return (
+            f"新增 {len(self.added)}，变更 {len(self.changed)}，移除 {len(self.removed)}"
+        )
+
+
+@dataclass
 class InstallReport:
     target: Path
     files_installed: int = 0
@@ -160,7 +176,7 @@ class InstallReport:
     files_failed: int = 0
     bytes_downloaded: int = 0
     overrides_extracted: int = 0
-    removed: int = 0
+    diff: Diff = field(default_factory=Diff)
     failures: list[tuple[str, str]] = field(default_factory=list)
     index: Index | None = None
 
@@ -173,8 +189,8 @@ class InstallReport:
             parts.append(f"{self.files_failed} 个失败")
         parts.append(f"下载 {self.bytes_downloaded / 1024 / 1024:.1f} MB")
         parts.append(f"覆盖文件 {self.overrides_extracted} 个")
-        if self.removed:
-            parts.append(f"清理残留 {self.removed} 个")
+        if self.diff.removed:
+            parts.append(f"清理残留 {len(self.diff.removed)} 个")
         return "，".join(parts)
 
 
@@ -186,7 +202,7 @@ def install_pack(
     workers: int = 8,
     progress: Callable[[int, int], None] | None = None,
     log: Callable[[str], None] = print,
-    clean_removed: bool = False,
+    previous_mods: dict[Path, tuple[str | None, str | None]] | None = None,
 ) -> InstallReport:
     """把 mrpack 铺到 target 目录。已存在且校验通过的文件不重复下载。"""
     mrpack = Path(mrpack)
@@ -194,29 +210,29 @@ def install_pack(
     target.mkdir(parents=True, exist_ok=True)
 
     index = read_index(mrpack)
-    entries = server_entries(index) if side == "server" else list(index.files)
+    entries = _entry_paths(index, side)
 
     report = InstallReport(target=target, index=index)
-    total = sum(e.size for e in entries)
+    total = sum(e.size for e in entries.values())
     reporter = _ByteReporter(total, progress)
 
     # 先算哪些已经就位，把它们的字节直接记进进度，进度条才不会跳
-    todo: list[Entry] = []
-    for e in entries:
-        dest = target / e.path
+    todo: list[tuple[Path, Entry]] = []
+    for rel, e in entries.items():
+        dest = target / rel
         if dest.is_file() and http._verify(dest, e.sha1, e.sha512, e.size or None):
             report.files_skipped += 1
             reporter.add(e.size)
         else:
-            todo.append(e)
+            todo.append((rel, e))
+            changes = report.diff.changed if dest.is_file() else report.diff.added
+            changes.append(rel.as_posix())
 
     if todo:
-        log(f"  需要下载 {len(todo)} 个文件（{sum(e.size for e in todo) / 1024 / 1024:.1f} MB）")
+        log(f"  需要下载 {len(todo)} 个文件（{sum(e.size for _, e in todo) / 1024 / 1024:.1f} MB）")
 
-    lock = threading.Lock()
-
-    def fetch(entry: Entry) -> tuple[Entry, int, str | None]:
-        dest = target / entry.path
+    def fetch(rel: Path, entry: Entry) -> tuple[Entry, int, str | None]:
+        dest = target / rel
         last = "没有可用下载地址"
         for url in entry.downloads:
             try:
@@ -240,117 +256,107 @@ def install_pack(
 
     if todo:
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-            futures = {pool.submit(fetch, e): e for e in todo}
+            futures = [pool.submit(fetch, rel, e) for rel, e in todo]
             for fut in as_completed(futures):
                 entry, gained, err = fut.result()
                 reporter.add(gained)
-                with lock:
-                    if err is None:
-                        report.files_installed += 1
-                        report.bytes_downloaded += gained
-                    else:
-                        report.files_failed += 1
-                        report.failures.append((entry.path, err))
+                if err is None:
+                    report.files_installed += 1
+                    report.bytes_downloaded += gained
+                else:
+                    report.files_failed += 1
+                    report.failures.append((entry.path, err))
+
+    if report.files_failed:
+        return report
 
     # --- overrides ---
-    report.overrides_extracted = _extract_overrides(mrpack, target, side=side)
-
-    # --- 清理上一版残留（只在显式要求时）---
-    if clean_removed and not report.files_failed:
-        declared = {e.path.replace("\\", "/") for e in entries}
-        removed = 0
-        mods_dir = target / "mods"
-        if mods_dir.is_dir():
-            for f in mods_dir.iterdir():
-                if not f.is_file():
-                    continue
-                rel = f"mods/{f.name}"
-                if rel not in declared:
-                    f.unlink(missing_ok=True)
-                    removed += 1
-        report.removed = removed
-
-    return report
-
-
-def _extract_overrides(mrpack: Path, target: Path, *, side: str) -> int:
-    """解压 overrides/（以及 server-overrides/，服务端时）。"""
-    prefixes = [OVERRIDES + "/"]
-    if side == "server":
-        prefixes.append(SERVER_OVERRIDES + "/")
-    count = 0
     with zipfile.ZipFile(mrpack) as zf:
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            name = info.filename
-            matched = None
-            for pfx in prefixes:
-                if name.startswith(pfx):
-                    matched = pfx
-                    break
-            if matched is None:
-                continue
-            rel = name[len(matched):]
-            if not rel or rel.endswith("/"):
-                continue
-            dest = _safe_join(target, rel)
-            if dest is None:
-                continue
+        overrides = _override_members(zf, side)
+        for rel, info in overrides.items():
+            dest = target / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(info) as src, dest.open("wb") as out:
                 shutil.copyfileobj(src, out)
-            count += 1
-    return count
+        report.overrides_extracted = len(overrides)
+
+    # 只删除确认由上一版提供、磁盘内容仍匹配且新版不再提供的模组。
+    if previous_mods:
+        root = target.resolve()
+        # 大小写不同也可能指向同一个文件（例如 macOS 的默认文件系统）。
+        kept = {rel.as_posix().casefold() for rel in (*entries, *overrides)}
+        for rel, (sha1, sha512) in sorted(previous_mods.items()):
+            if rel.as_posix().casefold() in kept or not (sha1 or sha512):
+                continue
+            dest = target / rel
+            if (not dest.is_symlink() and dest.resolve() == root / rel
+                    and http._verify(dest, sha1, sha512, None)):
+                dest.unlink()
+                report.diff.removed.append(rel.as_posix())
+    return report
 
 
-def _safe_join(base: Path, rel: str) -> Path | None:
-    """拒绝 ../ 逃逸的 zip 条目（zip-slip）。"""
-    rel = rel.replace("\\", "/").lstrip("/")
-    parts = [p for p in rel.split("/") if p and p != "."]
-    if any(p == ".." for p in parts):
+def _relative_path(name: str) -> Path:
+    relative = PureWindowsPath(name)
+    if (relative.anchor or not relative.parts or ".." in relative.parts
+            or any(":" in part for part in relative.parts)):
+        raise ValueError(f"整合包内包含不安全的路径：{name!r}")
+    return Path(*relative.parts)
+
+
+def _entry_paths(index: Index, side: str) -> dict[Path, Entry]:
+    entries = server_entries(index) if side == "server" else index.files
+    return {_relative_path(entry.path): entry for entry in entries}
+
+
+def _override_members(zf: zipfile.ZipFile, side: str) -> dict[Path, zipfile.ZipInfo]:
+    prefixes = [OVERRIDES + "/"]
+    if side == "server":
+        prefixes.append(SERVER_OVERRIDES + "/")
+    members: dict[Path, zipfile.ZipInfo] = {}
+    for prefix in prefixes:
+        for info in zf.infolist():
+            if not info.is_dir() and info.filename.startswith(prefix):
+                members[_relative_path(info.filename[len(prefix):])] = info
+    return members
+
+
+def _pack_cache_paths(file, cache_dir: Path) -> tuple[Path, Path]:
+    filename = _relative_path(file.filename)
+    if len(filename.parts) != 1:
+        raise ValueError(f"无效的整合包文件名：{file.filename!r}")
+    # 不同版本可能同名；新版下载成功后仍需保留旧包的清单以供重试。
+    key = hashlib.sha256((file.sha512 or file.sha1 or file.url).encode("utf-8")).hexdigest()
+    return cache_dir / "mrpack" / key / filename, cache_dir / filename
+
+
+def cached_mods(file, cache_dir: Path) -> dict[Path, tuple[str | None, str | None]] | None:
+    """从校验通过的旧版缓存获取模组清单；没有可靠的缓存就不清理。"""
+    current, legacy = _pack_cache_paths(file, cache_dir)
+    if not (file.sha1 or file.sha512):
         return None
-    return base.joinpath(*parts)
+    path = next((candidate for candidate in (current, legacy)
+                 if http._verify(candidate, file.sha1, file.sha512, file.size or None)), None)
+    if path is None:
+        return None
 
+    def in_mods(rel: Path) -> bool:
+        return len(rel.parts) > 1 and rel.parts[0].lower() == "mods"
 
-# ---------------------------------------------------------------- 对比更新
-
-
-@dataclass
-class Diff:
-    added: list[str] = field(default_factory=list)
-    changed: list[str] = field(default_factory=list)
-    removed: list[str] = field(default_factory=list)
-
-    @property
-    def empty(self) -> bool:
-        return not (self.added or self.changed or self.removed)
-
-    def describe(self) -> str:
-        return (
-            f"新增 {len(self.added)}，变更 {len(self.changed)}，移除 {len(self.removed)}"
-        )
-
-
-def diff_against(index: Index, target: Path, *, side: str = "server") -> Diff:
-    """比较 mrpack 清单与磁盘现状（只比较服务端需要的文件）。"""
-    entries = server_entries(index) if side == "server" else list(index.files)
-    diff = Diff()
-    declared = set()
-    for e in entries:
-        declared.add(e.path)
-        dest = target / e.path
-        if not dest.is_file():
-            diff.added.append(e.path)
-        elif not http._verify(dest, e.sha1, e.sha512, e.size or None):
-            diff.changed.append(e.path)
-
-    mods_dir = target / "mods"
-    if mods_dir.is_dir():
-        for f in mods_dir.iterdir():
-            if f.is_file() and f"mods/{f.name}" not in declared:
-                diff.removed.append(f"mods/{f.name}")
-    return diff
+    mods = {
+        rel: (entry.sha1, entry.sha512)
+        for rel, entry in _entry_paths(read_index(path), "server").items()
+        if in_mods(rel) and (entry.sha1 or entry.sha512)
+    }
+    with zipfile.ZipFile(path) as zf:
+        for rel, info in _override_members(zf, "server").items():
+            if in_mods(rel):
+                digest = hashlib.sha512()
+                with zf.open(info) as src:
+                    for chunk in iter(lambda: src.read(1 << 20), b""):
+                        digest.update(chunk)
+                mods[rel] = (None, digest.hexdigest())
+    return mods
 
 
 def download_mrpack(
@@ -359,13 +365,13 @@ def download_mrpack(
     *,
     log: Callable[[str], None] = print,
 ) -> Path:
-    """下载 mrpack 到缓存目录（按版本 id 命名，天然去重）。"""
-    from .modrinth import PackFile
-
-    dest = dest_dir / file.filename
-    if dest.is_file() and http._verify(dest, file.sha1, file.sha512, file.size or None):
-        log(f"  整合包已在缓存中: {dest.name}")
-        return dest
+    """按内容标识缓存整合包，并复用能校验的旧版缓存。"""
+    dest, legacy = _pack_cache_paths(file, dest_dir)
+    candidates = (dest, legacy) if file.sha1 or file.sha512 else (dest,)
+    for path in candidates:
+        if http._verify(path, file.sha1, file.sha512, file.size or None):
+            log(f"  整合包已在缓存中: {path.name}")
+            return path
     log(f"  下载整合包 {file.filename}（{file.size / 1024 / 1024:.1f} MB）")
     return http.download(
         file.url,

@@ -14,6 +14,7 @@ from __future__ import annotations
 import shutil
 import sys
 import time
+import zipfile
 from pathlib import Path
 from typing import Callable
 
@@ -178,7 +179,6 @@ def install_modpack(
         workers=workers,
         progress=_progress_printer(),
         log=log,
-        clean_removed=False,
     )
     if report.failures:
         log("      [warn] 以下文件下载失败（可在服务器启动前重跑 install 补下）:")
@@ -251,7 +251,6 @@ def update_instance(
         raise RuntimeError(f"{meta.name} 正在运行，先 stop 再 update（或加 --force）")
 
     workers = workers or settings.download_workers
-    pack = modrinth.project(meta.pack_slug)
     candidates = modrinth.versions(meta.pack_slug)
 
     target = None
@@ -270,6 +269,17 @@ def update_instance(
     if file is None:
         raise RuntimeError("目标版本没有 .mrpack 文件")
 
+    previous_mods = None
+    if clean_removed and meta.pack_version_id != target.id:
+        previous = next((v.mrpack_file for v in candidates if v.id == meta.pack_version_id), None)
+        if previous is not None:
+            try:
+                previous_mods = mrpack.cached_mods(previous, settings.cache_dir)
+            except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+                log(f"  [warn] 无法读取旧整合包清单：{exc}")
+        if previous_mods is None:
+            log("  · 未找到可校验的旧包缓存，保留现有模组")
+
     local = mrpack.download_mrpack(file, settings.cache_dir, log=log)
     index = mrpack.read_index(local)
 
@@ -281,18 +291,17 @@ def update_instance(
     if index.loader != meta.loader:
         raise RuntimeError(f"加载器变了（{meta.loader} → {index.loader}），请新建实例")
 
-    diff = mrpack.diff_against(index, instance.path, side="server")
-    log(f"  差异: {diff.describe()}")
-    if diff.empty and not force:
-        log("  文件内容一致，只更新版本号")
-    else:
-        if diff.added:
-            log(f"    新增: {', '.join(diff.added[:6])}{' …' if len(diff.added) > 6 else ''}")
-        if diff.changed:
-            log(f"    变更: {', '.join(diff.changed[:6])}{' …' if len(diff.changed) > 6 else ''}")
-        if diff.removed:
-            log(f"    移除: {', '.join(diff.removed[:6])}{' …' if len(diff.removed) > 6 else ''}")
+    expected_loader = index.loader_version
+    if index.loader == "forge" and not expected_loader.startswith(f"{index.minecraft}-"):
+        expected_loader = f"{index.minecraft}-{expected_loader}"
+    elif index.loader == "neoforge":
+        _, expected_loader = loaders.neoforge_artifact(index.minecraft, expected_loader)
+    elif index.loader == "vanilla":
+        expected_loader = index.minecraft
 
+    launcher = None
+    if force or meta.loader_version != expected_loader:
+        log(f"  更新加载器 {meta.loader_version} → {expected_loader}")
         java_exe, _ = java_mod.require_java(
             settings, java_mod.required_java(index.minecraft), exact=True, log=log
         )
@@ -304,20 +313,22 @@ def update_instance(
             java=java_exe,
             log=log,
         )
-        report = mrpack.install_pack(
-            local,
-            instance.path,
-            side="server",
-            workers=workers,
-            progress=_progress_printer(),
-            log=log,
-            clean_removed=clean_removed,
-        )
-        log(f"    {report.summary()}")
-        if report.files_failed:
-            for path, err in report.failures[:10]:
-                log(f"        - {path}: {err}")
-            raise RuntimeError(f"更新未完成：{report.files_failed} 个文件下载失败，未更新版本记录。")
+    report = mrpack.install_pack(
+        local,
+        instance.path,
+        side="server",
+        workers=workers,
+        progress=_progress_printer(),
+        log=log,
+        previous_mods=previous_mods,
+    )
+    log(f"    {report.summary()}")
+    if report.files_failed:
+        for path, err in report.failures[:10]:
+            log(f"        - {path}: {err}")
+        raise RuntimeError(f"更新未完成：{report.files_failed} 个文件下载失败，未更新版本记录。")
+    log(f"  下载文件与模组清理差异: {report.diff.describe()}")
+    if launcher is not None:
         meta.loader_version = launcher.version
         meta.launcher = {
             "kind": launcher.kind,
@@ -328,17 +339,15 @@ def update_instance(
         }
         meta.java = str(java_exe)
 
-    meta.pack_version_id = target.id
-    meta.pack_version_number = target.version_number
-    instance.save()
-
     accept = settings.accept_eula if accept_eula is None else accept_eula
     if accept:
         meta.eula_accepted = True
-        instance.save()
     instance.prepare_files(accept_eula=accept)
+    meta.pack_version_id = target.id
+    meta.pack_version_number = target.version_number
+    instance.save()
     log(f"  更新完成: {meta.name} → {target.version_number}")
-    return diff
+    return report.diff
 
 
 def install_vanilla_server(
