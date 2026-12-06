@@ -31,3 +31,29 @@ jobs:
           mcauto --version
           mcauto config show
           mcauto doctor --help
+
+  monitor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[web]' httpx
+      - working-directory: monitor
+        run: go test ./...
+      - name: Monitor lifecycle regression
+        run: |
+          binary="${RUNNER_TEMP}/mcauto-monitor.exe"
+          (cd monitor && go build -o "$binary" .)
+          MCAUTO_MONITOR_TEST_BINARY="$binary" python -B -m unittest discover -s tests -p test_monitor.py -v

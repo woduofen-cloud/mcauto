@@ -207,9 +207,22 @@ mcauto start 我的服 && mcauto logs 我的服 -f    # 起服并跟日志
 | `mcauto balloon [--apply]` | 气球驱动清单 / 切弹性堆 |
 | `mcauto datadir [路径] --move` | 看/换数据目录（连数据一起搬） |
 | `mcauto host run` | 只跑托管守护进程（生产环境推荐） |
+| `mcauto monitor configure/status/test` | 管理选装实例监控和通知 |
 | `mcauto web --port 8413` | 网页面板（给不想开图形界面的机器） |
 | `mcauto upgrade` | 查新版本（默认只提示，不自动换包） |
 | `mcauto uninstall [--purge-data]` | 卸载（写脚本，退出后自己删） |
+
+## 实例监控（选装）
+
+独立监控进程会检查本机 mcauto 实例的意外退出和持续低 TPS，关闭面板后仍可运行。它不会启动或停止 Minecraft，也不替代现有的托管服务。
+
+1. 用 Go 1.22 或更新版本，在源码的 `monitor/` 目录执行 `go build -o mcauto-monitor .`（Windows 输出名用 `mcauto-monitor.exe`）。把与目标系统、架构匹配的文件交给 `mcauto monitor install <文件路径>`。安装不会启动监控。
+2. 运行 `mcauto monitor configure`，或打开网页首页「实例监控」。原生客户端从「监控」页进入同一个浏览器向导。保存会正常停止旧监控进程、替换配置、启动监控，不会重启游戏服。
+3. 选 PushPlus 或使用 TLS 的 SMTP 邮件，也可以两者同时使用。`mcauto monitor test pushplus` / `mcauto monitor test smtp` 可分别测试；PushPlus 接受请求不代表消息已送达，请确认实际收到。`mcauto monitor status` 查看状态，`mcauto monitor stop` 停止监控。
+
+Windows Server 部署脚本可用 `-MonitorAction install -MonitorBinary <exe>` 显式安装；`-MonitorAction configure`、`-MonitorAction status`、`-MonitorAction test` 管理现有部署。该入口使用 `-DataDir` 指定的目录。监控不会随系统重启自动启动。
+
+TPS 需要本机 RCON 和可用的 `tps` 或 `spark tps`，无法采样时不会当成掉刻。默认每 10 秒采样一次，连续 3 次低于 15 TPS 才告警。通知凭据保存在数据目录的 `monitor/config.json`；请不要分享该文件。启用外部通知后，实例名和告警摘要会发送给所选渠道。远程配置请启用面板访问令牌并使用 HTTPS 或 SSH 隧道。
 
 ## 自己会查验新版本
 
@@ -265,7 +278,7 @@ sudo systemctl enable --now mcauto@我的服
 
 - **没有数据库**：一台服务器 = 数据目录下一个文件夹 + `mcauto.json`
 - **没有守护进程依赖**：托管就是面板自己（或 `mcauto host run` 单跑）
-- **没有云**：所有数据都在本机，不上传任何东西
+- **本地数据**：实例数据在本机；选装监控启用外部通知后，仅发送告警摘要。
 
 ## 已知限制
 

@@ -451,6 +451,70 @@ def create_app(
             f"{HTML}<script>{JS}</script></body></html>"
         )
 
+    from .monitor import Monitor
+    from .webui_js import MONITOR_HTML, MONITOR_JS
+
+    monitor = Monitor(settings)
+
+    @app.get("/monitor", response_class=HTMLResponse)
+    def monitor_page() -> HTMLResponse:
+        return HTMLResponse(
+            '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>实例监控 · mcauto</title><style>{CSS}</style><body>'
+            f'{MONITOR_HTML}<script>{MONITOR_JS}</script></body></html>',
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
+
+    def monitor_access(request: Request, *, change: bool = False) -> None:
+        local = ("127.0.0.1", "::1", "localhost")
+        if docs_mode() or (not token and (request.client is None or request.client.host not in local
+                                          or request.url.hostname not in local)):
+            raise HTTPException(403, "监控管理仅限本机或已启用访问令牌的面板")
+        if change and request.headers.get("x-mcauto-monitor") != "1":
+            raise HTTPException(403, "缺少监控管理请求标记")
+
+    def monitor_call(call, *args):
+        try:
+            return call(*args)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(409, "无法访问本机监控文件或程序，请检查权限") from exc
+
+    @app.get("/api/monitor")
+    def monitor_status(request: Request) -> dict[str, Any]:
+        monitor_access(request)
+        return monitor_call(monitor.status)
+
+    @app.post("/api/monitor/config")
+    def monitor_config(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+        monitor_access(request, change=True)
+        return monitor_call(monitor.save, body)
+
+    @app.post("/api/monitor/test")
+    def monitor_test(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+        monitor_access(request, change=True)
+        channel = body.get("channel")
+        changes = body.get("config", {})
+        if not isinstance(channel, str) or not isinstance(changes, dict):
+            raise HTTPException(400, "请选择渠道并填写有效配置")
+        return monitor_call(monitor.test, channel, changes)
+
+    @app.post("/api/monitor/start")
+    def monitor_start(request: Request) -> dict[str, Any]:
+        monitor_access(request, change=True)
+        monitor_call(monitor.start)
+        return monitor_call(monitor.status)
+
+    @app.post("/api/monitor/stop")
+    def monitor_stop(request: Request) -> dict[str, Any]:
+        monitor_access(request, change=True)
+        monitor_call(monitor.stop)
+        return monitor_call(monitor.status)
+
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:

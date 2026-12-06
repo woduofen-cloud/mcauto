@@ -58,7 +58,7 @@ const TOPBAR_H: f32 = 56.0;
 const TABS_H: f32 = 38.0;
 const ROW_H: f32 = 44.0;
 
-const TABS: [(&str, &str); 15] = [
+const TABS: [(&str, &str); 16] = [
     ("home", "首页"),
     ("console", "控制台"),
     ("pack", "整合包"),
@@ -73,6 +73,7 @@ const TABS: [(&str, &str); 15] = [
     ("discover", "发现"),
     ("tasks", "任务"),
     ("info", "信息"),
+    ("monitor", "监控"),
     ("palette", "配色"),
 ];
 
@@ -233,8 +234,8 @@ struct State {
 
 /// 每个页签要拉哪些 JSON：(键, 路径模板)。`{name}` 会被换成实例名。
 fn tab_fetches(tab: usize) -> &'static [(&'static str, &'static str)] {
-    // 页签从 10 个扩到 15 个（首页/地图/公网/体检/配色插进来），这里的旧编号整体后移，
-    // 先把新索引映射回旧索引，下面那批 arm 就不用整体重写；新插进来的四页单独给数据。
+    // 页签从 10 个扩到 16 个（首页/地图/公网/体检/监控/配色插进来），这里的旧编号整体后移，
+    // 先把新索引映射回旧索引，下面那批 arm 就不用整体重写；新插进来的五页单独给数据。
     match tab {
         0 => &[("system", "/api/system")],
         3 => &[("worlds", "/api/instances/{name}/worlds")],
@@ -243,7 +244,8 @@ fn tab_fetches(tab: usize) -> &'static [(&'static str, &'static str)] {
             ("diagnose", "/api/instances/{name}/diagnose?public=false"),
             ("audit", "/api/instances/{name}/startup-audit?tail=400"),
         ],
-        14 => &[],
+        14 => &[("monitor", "/api/monitor")],
+        15 => &[],
         _ => tab_fetches_legacy(match tab {
             2 => 1,
             4 => 2,
@@ -327,11 +329,12 @@ fn spawn_page_poller(state: Arc<Mutex<Shared>>, waker: Waker, focus: Arc<Mutex<(
                 let g = state.lock().unwrap_or_else(|e| e.into_inner());
                 g.servers.get(sel).map(|s| s.name.clone())
             };
-            if let Some(name) = name {
+            if name.is_some() || tab == 14 {
+                let name = name.as_deref().unwrap_or_default();
                 let mut got: HashMap<String, Value> = HashMap::new();
                 trace(&format!("page tab={tab} sel={sel} name={name}"));
                 for (key, path) in tab_fetches(tab) {
-                    let path = path.replace("{name}", &name);
+                    let path = path.replace("{name}", name);
                     if let Ok((200, body)) = http_get(&path) {
                         if let Ok(v) = serde_json::from_str::<Value>(&body) {
                             got.insert((*key).to_string(), v);
@@ -3399,6 +3402,22 @@ fn launch_overlay(s: &State, snap: &Shared, t: &tok::Theme, pal: &Pal) -> El {
         .child(card)
 }
 
+fn page_monitor(snap: &Shared, t: &tok::Theme, accent: Color) -> El {
+    let mut rows = Vec::new();
+    let status = match page_of(snap, "monitor") {
+        Some(v) if walk(v, "running").and_then(Value::as_bool) == Some(true) => "运行中",
+        Some(v) if walk(v, "installed").and_then(Value::as_bool) == Some(true) => "已停止",
+        Some(_) => "未安装",
+        None => "无法读取，请打开配置向导查看",
+    };
+    rows.push(kv(t, "监控状态", status.to_string()));
+    rows.push(note(t, "监控独立运行。配置和测试通知在浏览器向导中完成。"));
+    rows.push(chip("配置与发送测试", true, t, accent).on_press(|_: &mut State| {
+        open_browser(concat!("http://127.0.0.1:8413", "/monitor"));
+    }));
+    page_root(vec![card("monitor", t, "实例监控", "选装", accent, 560.0, rows)])
+}
+
 fn main_view(s: &State, _: &mut Cx<State>) -> El {
     let snap = s.snapshot();
     let t = tok::theme(true);
@@ -3419,7 +3438,8 @@ fn main_view(s: &State, _: &mut Cx<State>) -> El {
         11 => page_discover(&snap, &t, accent),
         12 => page_tasks(&snap, &t, accent),
         13 => page_info(&snap, &t, accent, server.as_ref()),
-        14 => page_palette(&snap, &t, accent),
+        14 => page_monitor(&snap, &t, accent),
+        15 => page_palette(&snap, &t, accent),
         _ => console(&snap, &t),
     };
     // 三层叠出来的"底色"：底色 → 自上而下的渐变 → 顶部一条金属细线。

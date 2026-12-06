@@ -17,6 +17,8 @@
 #   .\install.ps1 -AsSystem              # 开机自启（SYSTEM，无需登录）
 #   .\install.ps1 -Mirror aliyun         # pip 走阿里云镜像
 #   .\install.ps1 -WhatIf                # 只检测，不落地
+#   .\install.ps1 -MonitorAction configure     # 已部署：打开监控配置向导
+#   .\install.ps1 -MonitorAction test          # 已部署：发送测试通知
 
 [CmdletBinding()]
 param(
@@ -32,6 +34,9 @@ param(
     [string]$Mirror = "auto",
     [string]$PythonExe = "",
     [string]$SourceDir = "",
+    [ValidateSet("install", "configure", "status", "test", "start", "stop")]
+    [string]$MonitorAction = "",
+    [string]$MonitorBinary = "",
     [switch]$WhatIf
 )
 
@@ -377,6 +382,20 @@ function Set-HostingPolicy([string]$Vpy) {
         # 标准：开机自启 + 崩溃自动重启 + 每 6 小时备份留 14 份 + 每天 04:00 重启并提前公告
         & $Vpy -m mcauto.cli policy set $n --preset standard 2>&1 | ForEach-Object { Say $_ }
     }
+}
+
+if ($MonitorAction) {
+    $monitorPython = Join-Path $DataDir ".venv\Scripts\python.exe"
+    if ($WhatIf) { Say "（-WhatIf）会执行监控操作：$MonitorAction"; return }
+    if (-not (Test-Path -LiteralPath $monitorPython -PathType Leaf)) { throw "请先部署 mcauto，或用 -DataDir 指定现有部署目录。" }
+    $env:MCAUTO_HOME = $DataDir
+    $monitorArgs = @("-m", "mcauto.cli", "monitor", $MonitorAction)
+    if ($MonitorAction -eq "install") {
+        if (-not $MonitorBinary) { throw "请用 -MonitorBinary 指定 mcauto-monitor.exe 路径。" }
+        $monitorArgs += $MonitorBinary
+    }
+    & $monitorPython @monitorArgs
+    exit $LASTEXITCODE
 }
 
 # ---------------------------------------------------------------- main
