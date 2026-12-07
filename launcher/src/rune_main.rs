@@ -21,7 +21,7 @@ use rune::{AppSpec, Color, Cx, El, TextStyle, Waker, col, el, row, text};
 
 /// 面板/启动器的配色，和 web 面板（`webui.py`）同一套。
 /// 与 mcauto 包版本保持一致（打版本时一起改）。
-const VERSION: &str = "1.22.2";
+const VERSION: &str = "1.23.0rc1";
 const BG: Color = rgb(0x0B, 0x0D, 0x17);
 const CARD: Color = rgb(0x16, 0x1A, 0x2B);
 const CARD_ON: Color = rgb(0x1E, 0x1B, 0x3A);

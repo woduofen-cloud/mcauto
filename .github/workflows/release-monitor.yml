@@ -36,7 +36,7 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
-        run: go build -trimpath -ldflags='-s -w' -o "mcauto-monitor-${GITHUB_REF_NAME}-${{ matrix.suffix }}" ./monitor
+        run: (cd monitor && go build -trimpath -ldflags='-s -w' -o "../mcauto-monitor-${GITHUB_REF_NAME}-${{ matrix.suffix }}" .)
       - name: Upload monitor binary to release
         uses: softprops/action-gh-release@v2
         with:

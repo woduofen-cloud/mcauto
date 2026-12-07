@@ -31,15 +31,15 @@ class MonitorConfigTests(unittest.TestCase):
 
     def test_install_release_requires_matching_sha256_asset(self):
         self.monitor.directory.mkdir(mode=0o700)
-        with patch("mcauto.monitor.monitor_asset_name", return_value="mcauto-monitor-1.22.9-windows-x64.exe"), \
-             patch("mcauto.monitor._release_json", return_value={"tag_name": "v1.22.9", "assets": [{"name": "mcauto-monitor-1.22.9-windows-x64.exe", "browser_download_url": "https://example.invalid/monitor.exe", "size": 3}]}):
+        with patch("mcauto.monitor.monitor_asset_name", return_value="mcauto-monitor-v1.23.0rc1-windows-x64.exe"), \
+             patch("mcauto.monitor._release_json", return_value={"tag_name": "v1.23.0rc1", "assets": [{"name": "mcauto-monitor-v1.23.0rc1-windows-x64.exe", "browser_download_url": "https://example.invalid/monitor.exe", "size": 3}]}):
             with self.assertRaisesRegex(RuntimeError, "缺少已校验监控资产"):
                 self.monitor.install_release()
 
     def test_install_release_verifies_digest_before_installing(self):
-        asset = {"name": "mcauto-monitor-1.22.9-windows-x64.exe", "browser_download_url": "https://example.invalid/monitor.exe", "size": 3, "digest": "sha256:abc"}
+        asset = {"name": "mcauto-monitor-v1.23.0rc1-windows-x64.exe", "browser_download_url": "https://example.invalid/monitor.exe", "size": 3, "digest": "sha256:abc"}
         with patch("mcauto.monitor.monitor_asset_name", return_value=asset["name"]), \
-             patch("mcauto.monitor._release_json", return_value={"tag_name": "v1.22.9", "assets": [asset]}), \
+             patch("mcauto.monitor._release_json", return_value={"tag_name": "v1.23.0rc1", "assets": [asset]}), \
              patch("mcauto.monitor._download_asset") as download, \
              patch.object(self.monitor, "_install_file") as install:
             result = self.monitor.install_release()
