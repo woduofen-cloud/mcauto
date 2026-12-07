@@ -50,7 +50,7 @@ ASSET_LINUX = "mcauto-offline-{version}-linux-x64.tar.gz"
 #: 升级包的暂存目录名，放在包根旁边
 STAGING = ".mcauto-update"
 
-_VERSION_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+_VERSION_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)(?:-?rc\.?(\d+))?")
 
 
 # ---------------------------------------------------------------- 版本
@@ -73,13 +73,14 @@ def equal_or_newer_than(a: str, b: str) -> bool:
     return pa >= pb
 
 
-def parse_version(text: object) -> tuple[int, int, int] | None:
+def parse_version(text: object) -> tuple[int, int, int, bool, int] | None:
     if not isinstance(text, str):
         return None
-    found = _VERSION_RE.search(text)
+    found = _VERSION_RE.fullmatch(text.strip())
     if not found:
         return None
-    return int(found.group(1)), int(found.group(2)), int(found.group(3))
+    major, minor, patch, rc = found.groups()
+    return int(major), int(minor), int(patch), rc is None, int(rc or 0)
 
 
 # ---------------------------------------------------------------- 缓存

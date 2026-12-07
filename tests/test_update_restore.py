@@ -192,7 +192,7 @@ class RestoreTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
+        self.root = Path(folder.name).resolve()
         self.inst = SimpleNamespace(path=self.root, running=False)
         self.archive = backup.backup_dir(self.root) / "incoming.zip"
         self.archive.parent.mkdir()

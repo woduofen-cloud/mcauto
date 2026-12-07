@@ -3819,6 +3819,13 @@ function renderHome() {
   $('#body').innerHTML = `
   <div class="home">
     <div class="homestat">${homeStats()}</div>
+    <section class="card">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+        <div><h3 style="margin-bottom:4px">实例监控</h3>
+          <span class="muted">管理 TPS 和异常退出告警，无需先选服务器。</span></div>
+        <a class="btn" href="/monitor">监控状态与配置</a>
+      </div>
+    </section>
 
     <div class="h2row" style="margin-top:2px">
       <h3>服务器</h3>
@@ -4092,6 +4099,380 @@ else setTimeout(edgeDrawers, 200);
       if (a) { a.style.display = ''; a.style.visibility = 'visible'; }
     }
   }, 6000);
+})();
+"""
+
+# /monitor 复用面板 CSS，不加载主面板脚本，也不依赖已存在的服务器。
+MONITOR_HTML = r"""
+<main class="body" style="max-width:800px;margin:0 auto">
+  <header class="h2row" style="flex-wrap:wrap">
+    <div>
+      <h1 style="margin:0;font-size:22px">实例监控</h1>
+      <span class="muted">监控服务端的启动、运行、存档与插件异常。</span>
+    </div>
+    <a class="btn" href="/">返回控制台</a>
+  </header>
+  <div class="grid">
+    <section class="card" aria-labelledby="monitor-state-title">
+      <h3 id="monitor-state-title">监控状态</h3>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+        <span id="monitor-state" class="pill busy" role="status">正在读取…</span>
+        <button type="button" class="btn sm" id="monitor-refresh">刷新状态</button>
+        <button type="button" class="btn sm" id="monitor-start" disabled>启动监控</button>
+        <button type="button" class="btn sm bad" id="monitor-stop" disabled>停止监控</button>
+      </div>
+      <p class="muted" id="monitor-status-note" style="margin-bottom:0">监控独立运行，关闭面板不影响它。</p>
+    </section>
+    <section class="card" aria-labelledby="monitor-incidents-title">
+      <h3 id="monitor-incidents-title">最近的监控事件</h3>
+      <ul id="monitor-incidents"></ul>
+    </section>
+    <form id="monitor-form" class="card" autocomplete="off">
+      <h3>配置向导</h3>
+      <fieldset id="monitor-editor" style="border:0;padding:0;margin:0;min-width:0" disabled>
+        <fieldset style="min-width:0">
+          <legend>1. 巡检规则</legend>
+          <div class="form" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))">
+            <div class="field"><label for="interval_seconds">巡检间隔（秒）</label>
+              <input id="interval_seconds" type="number" min="5" max="300" required></div>
+            <div class="field"><label for="tps_threshold">低 TPS 阈值（大于 0，不超过 20）</label>
+              <input id="tps_threshold" type="number" max="20" step="any" required></div>
+            <div class="field"><label for="low_samples">连续低 TPS 次数</label>
+              <input id="low_samples" type="number" min="1" max="30" required></div>
+            <div class="field"><label for="startup_timeout_seconds">启动超时（秒）</label>
+              <input id="startup_timeout_seconds" type="number" min="60" max="7200" required></div>
+          </div>
+          <p class="muted">每个实例单独控制 9 类告警。关闭只停止外部通知，页面仍记录。</p>
+          <div id="monitor-alert-settings"></div>
+        </fieldset>
+        <fieldset id="monitor-pushplus" style="min-width:0">
+          <legend>2. PushPlus（可选）</legend>
+          <div class="form" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))">
+            <div class="field"><label for="pushplus-topic">群组 Topic（可留空）</label>
+              <input id="pushplus-topic" type="text"></div>
+            <div class="field"><label for="pushplus-secret-action">PushPlus Token</label>
+              <select id="pushplus-secret-action" aria-describedby="pushplus-secret-state" autocomplete="off">
+                <option value="keep">不修改</option><option value="replace">输入新 Token</option>
+                <option value="clear">清除并关闭 PushPlus</option>
+              </select>
+              <span id="pushplus-secret-state" class="tip"></span></div>
+            <div class="field wide" id="pushplus-secret-field" hidden>
+              <label for="pushplus-secret">新 Token</label>
+              <input id="pushplus-secret" type="password" autocomplete="new-password" required disabled></div>
+          </div>
+        </fieldset>
+        <fieldset id="monitor-smtp" style="min-width:0">
+          <legend>3. SMTP 邮箱（可选）</legend>
+          <div class="form" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))">
+            <div class="field"><label for="smtp-host">SMTP 主机（留空关闭）</label>
+              <input id="smtp-host" type="text" placeholder="smtp.example.com"></div>
+            <div class="field"><label for="smtp-port">端口</label>
+              <input id="smtp-port" type="number" min="1" max="65535" required></div>
+            <div class="field"><label for="smtp-mode">加密方式</label>
+              <select id="smtp-mode"><option value="tls">TLS</option><option value="starttls">STARTTLS</option></select></div>
+            <div class="field"><label for="smtp-sender">发件人邮箱</label>
+              <input id="smtp-sender" type="text" inputmode="email"></div>
+            <div class="field"><label for="smtp-recipient">收件人邮箱</label>
+              <input id="smtp-recipient" type="text" inputmode="email"></div>
+            <div class="field"><label for="smtp-username">用户名（无认证时留空）</label>
+              <input id="smtp-username" type="text" autocomplete="off"></div>
+            <div class="field"><label for="smtp-secret-action">SMTP 密码 / 授权码</label>
+              <select id="smtp-secret-action" aria-describedby="smtp-secret-state" autocomplete="off">
+                <option value="keep">不修改</option><option value="replace">输入新密码</option>
+                <option value="clear">清除已保存的密码</option>
+              </select>
+              <span id="smtp-secret-state" class="tip"></span></div>
+            <div class="field" id="smtp-secret-field" hidden>
+              <label for="smtp-secret">新密码 / 授权码</label>
+              <input id="smtp-secret" type="password" autocomplete="new-password" required disabled></div>
+          </div>
+        </fieldset>
+        <fieldset style="min-width:0;margin-bottom:0">
+          <legend>4. 测试并启用</legend>
+          <p class="muted" style="margin-top:0">至少启用一种通知方式。测试使用当前填写的渠道设置并发送一条实际通知，不会保存配置。</p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px">
+            <button type="button" class="btn" id="monitor-test-pushplus">发送 PushPlus 测试</button>
+            <button type="button" class="btn" id="monitor-test-smtp">发送邮件测试</button>
+            <button type="button" class="btn primary" id="monitor-save">保存并启用监控</button>
+          </div>
+        </fieldset>
+      </fieldset>
+    </form>
+    <div id="monitor-result" role="status" aria-live="polite" style="overflow-wrap:anywhere"></div>
+  </div>
+</main>
+<noscript>此配置向导需要启用 JavaScript。</noscript>
+"""
+
+MONITOR_JS = r"""
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const channels = ['pushplus', 'smtp'];
+  const secretKeys = { pushplus: 'token', smtp: 'password' };
+  const ruleIds = ['interval_seconds', 'tps_threshold', 'low_samples', 'startup_timeout_seconds'];
+  const smtpKeys = ['host', 'port', 'mode', 'username', 'sender', 'recipient'];
+  let status = null;
+  let initialized = false;
+  let busy = false;
+  let dirty = false;
+  let syncing = false;
+
+  try {
+    const pal = localStorage.getItem('mc-theme');
+    if (pal) document.documentElement.dataset.pal = pal;
+  } catch (_) { /* 没有 localStorage 也能配置 */ }
+
+  async function request(path = '', body) {
+    const options = { cache: 'no-store', redirect: 'error' };
+    if (body !== undefined) {
+      options.method = 'POST';
+      options.headers = { 'Content-Type': 'application/json', 'X-Mcauto-Monitor': '1' };
+      options.body = JSON.stringify(body);
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 60000);
+    try {
+      options.signal = controller.signal;
+      const response = await fetch('/api/monitor' + path, options);
+      const data = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(typeof data?.detail === 'string' ? data.detail : `HTTP ${response.status}`);
+      }
+      if (!data) throw new Error('面板未返回有效的监控数据');
+      return data;
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('请求超时，请刷新状态后确认结果。');
+      if (error instanceof TypeError) throw new Error('无法连接面板，请检查面板是否运行。');
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  function paintStatus() {
+    const state = $('monitor-state');
+    let label = '状态未知';
+    let kind = 'off';
+    if (status?.running) {
+      label = `运行中${status.pid ? ` · PID ${status.pid}` : ''}`;
+      kind = 'on';
+    } else if (status) {
+      label = status.installed ? '已安装 · 已停止' : '未安装';
+    }
+    state.textContent = label;
+    state.className = 'pill ' + kind;
+    $('monitor-status-note').textContent = status?.installed === false
+      ? '监控是选装组件。请运行 mcauto monitor install 从 GitHub Release 安装，然后刷新状态。'
+      : '监控独立运行，关闭面板不影响它。';
+    $('monitor-refresh').disabled = busy;
+    $('monitor-start').disabled = busy || !status?.installed || status.running || status.configured === false;
+    $('monitor-stop').disabled = busy || !status?.running;
+    $('monitor-editor').disabled = busy || !initialized || !status?.installed;
+    const list = $('monitor-incidents');
+    const rows = status?.plugin_incidents || [];
+    const items = rows.map(({instance, component, reason, count, at}) => {
+      const item = document.createElement('li');
+      item.textContent = `${instance} · ${component} · ${reason} · ${count} 次 · ${new Date(at).toLocaleString()}`;
+      return item;
+    });
+    if (!items.length) {
+      const item = document.createElement('li');
+      item.textContent = status?.running ? '本次监控尚未记录事件。' : '启动监控后显示本次运行记录。';
+      items.push(item);
+    }
+    list.replaceChildren(...items);
+  }
+
+  function setValue(id, value) {
+    const el = $(id);
+    if (el && value !== undefined && value !== null) el.value = String(value);
+  }
+
+  function fillForm(config, force = false) {
+    if (dirty && !force) return;
+    syncing = true;
+    const cfg = config || {};
+    ruleIds.forEach((key) => setValue(key, cfg[key]));
+    const settings = status.alert_settings || {};
+    const saved = cfg.alert_settings || {};
+    const labels = status.alert_labels || {};
+    const sections = (status.instances || []).map(name => {
+      const section = document.createElement('fieldset');
+      section.dataset.instance = name;
+      const legend = document.createElement('legend');
+      legend.textContent = name;
+      section.append(legend);
+      for (const [kind, title] of Object.entries(labels)) {
+        const label = document.createElement('label');
+        label.style.display = 'block';
+        const check = document.createElement('input');
+        check.type = 'checkbox';
+        check.dataset.alert = kind;
+        check.checked = settings[name]?.[kind] === true;
+        check.defaultChecked = check.checked;
+        check.dataset.overridden = String(Object.hasOwn(saved[name] || {}, kind));
+        label.append(check, ' ' + title);
+        section.append(label);
+      }
+      return section;
+    });
+    $('monitor-alert-settings').replaceChildren(...(sections.length ? sections : ['暂无实例']));
+    const push = cfg.pushplus || {};
+    setValue('pushplus-topic', push.topic || '');
+    $('pushplus-secret-state').textContent = push.token_set ? '已保存 Token（不会显示）' : '未设置 Token';
+    const smtp = cfg.smtp || {};
+    smtpKeys.forEach((key) => setValue('smtp-' + key.replace('_', '-'), smtp[key]));
+    $('smtp-secret-state').textContent = smtp.password_set ? '已保存密码（不会显示）' : '未设置密码';
+    if (!initialized) {
+      setValue('interval_seconds', cfg.interval_seconds ?? 10);
+      setValue('tps_threshold', cfg.tps_threshold ?? 15);
+      setValue('low_samples', cfg.low_samples ?? 3);
+      setValue('startup_timeout_seconds', cfg.startup_timeout_seconds ?? 900);
+      setValue('smtp-port', smtp.port ?? 465);
+      setValue('smtp-mode', smtp.mode || 'tls');
+      initialized = true;
+    }
+    syncing = false;
+    dirty = false;
+  }
+
+  function updateSecretField(channel) {
+    const select = $(channel + '-secret-action');
+    const field = $(channel + '-secret-field');
+    const input = $(channel + '-secret');
+    const replacing = select.value === 'replace';
+    field.hidden = !replacing;
+    input.disabled = !replacing;
+    input.required = replacing;
+    if (!replacing) input.value = '';
+  }
+
+  function formConfig() {
+    const cfg = {};
+    ruleIds.forEach((key) => {
+      const input = $(key);
+      cfg[key] = key === 'tps_threshold' ? Number(input.value) : Number.parseInt(input.value, 10);
+    });
+    cfg.alert_settings = { ...status.config.alert_settings };
+    $('monitor-alert-settings').querySelectorAll('fieldset[data-instance]').forEach(section => {
+      const name = section.dataset.instance;
+      const overrides = Object.create(null);
+      section.querySelectorAll('input[data-alert]').forEach(check => {
+        if (check.checked !== check.defaultChecked || check.dataset.overridden === 'true') {
+          overrides[check.dataset.alert] = check.checked;
+        }
+      });
+      if (Object.keys(overrides).length) {
+        Object.defineProperty(cfg.alert_settings, name, { value: overrides, enumerable: true });
+      }
+    });
+    cfg.pushplus = { topic: $('pushplus-topic').value.trim() };
+    cfg.smtp = {};
+    smtpKeys.forEach((key) => {
+      const input = $('smtp-' + key.replace('_', '-'));
+      cfg.smtp[key] = key === 'port' ? Number.parseInt(input.value, 10) : input.value.trim();
+    });
+    for (const channel of channels) {
+      const action = $(channel + '-secret-action').value;
+      if (action === 'replace') cfg[channel][secretKeys[channel]] = $(channel + '-secret').value;
+      else if (action === 'clear') cfg[channel][secretKeys[channel]] = '';
+    }
+    return cfg;
+  }
+
+  function selectedChannelConfig(channel) {
+    const cfg = formConfig();
+    return { channel, config: cfg };
+  }
+
+  function showResult(message, kind = '') {
+    const el = $('monitor-result');
+    el.className = 'toast ' + kind;
+    el.textContent = message;
+  }
+
+  async function refresh(silent = false) {
+    if (busy) return;
+    busy = true;
+    paintStatus();
+    try {
+      status = await request();
+      fillForm(status.config);
+      if (!silent) showResult('状态已刷新。', 'ok');
+    } catch (error) {
+      if (!silent) showResult(error.message, 'bad');
+    } finally {
+      busy = false;
+      paintStatus();
+    }
+  }
+
+  async function mutate(path, body, success) {
+    if (busy) return;
+    busy = true;
+    paintStatus();
+    try {
+      const result = await request(path, body);
+      status = result;
+      if (status.config) fillForm(status.config, path === '/config');
+      if (path === '/config') channels.forEach((channel) => {
+        $(channel + '-secret-action').value = 'keep';
+        updateSecretField(channel);
+      });
+      showResult(success, 'ok');
+    } catch (error) {
+      showResult(error.message, 'bad');
+    } finally {
+      busy = false;
+      paintStatus();
+    }
+  }
+
+  async function test(channel) {
+    const form = $('monitor-form');
+    if (!form.reportValidity() || busy) return;
+    busy = true;
+    paintStatus();
+    try {
+      const result = await request('/test', selectedChannelConfig(channel));
+      showResult(`${channel === 'pushplus' ? 'PushPlus' : 'SMTP'} 测试：${result.detail || (result.ok ? '服务商已接受请求' : '失败')}`, result.ok ? 'ok' : 'bad');
+    } catch (error) {
+      showResult(error.message, 'bad');
+    } finally {
+      busy = false;
+      paintStatus();
+    }
+  }
+
+  $('monitor-form').addEventListener('submit', (event) => event.preventDefault());
+  $('monitor-form').addEventListener('input', () => { if (!syncing) dirty = true; });
+  $('monitor-form').addEventListener('change', () => { if (!syncing) dirty = true; });
+  $('monitor-refresh').addEventListener('click', () => refresh());
+  $('monitor-start').addEventListener('click', () => mutate('/start', {}, '监控已启动。'));
+  $('monitor-stop').addEventListener('click', () => mutate('/stop', {}, '监控已停止。'));
+  $('monitor-test-pushplus').addEventListener('click', () => test('pushplus'));
+  $('monitor-test-smtp').addEventListener('click', () => test('smtp'));
+  $('monitor-save').addEventListener('click', async () => {
+    const form = $('monitor-form');
+    if (!form.reportValidity()) return;
+    await mutate('/config', formConfig(), '配置已保存，监控已启动。');
+  });
+  channels.forEach((channel) => $(channel + '-secret-action').addEventListener('change', () => updateSecretField(channel)));
+  channels.forEach(updateSecretField);
+  paintStatus();
+  refresh();
+  // Refresh the event feed without disabling the editor during background requests.
+  setInterval(async () => {
+    if (document.hidden || busy) return;
+    const previous = status;
+    try {
+      const current = await request();
+      if (busy || previous !== status) return;
+      status = current;
+      if (!initialized) fillForm(status.config);
+      paintStatus();
+    } catch (_) { /* Manual refresh exposes errors. */ }
+  }, 10000);
 })();
 """
 

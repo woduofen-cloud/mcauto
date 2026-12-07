@@ -29,6 +29,7 @@
 - [跑分](#跑分在一个一次性世界里量不碰你的存档)
 - [内存：堆与气球](#内存堆钉在哪气球能收多少)
 - [托管](#托管崩了自己起到点自己备份)
+- [实例监控（选装）](#实例监控选装)
 - [公网：云服务器 / 自己电脑](#公网云服务器--自己电脑一键穿透)
 - [Windows Server / VPS 部署](#windows-server--vps-部署)
 - [命令一览](#命令一览)
@@ -190,6 +191,12 @@ mcauto start 我的服 && mcauto logs 我的服 -f    # 起服并跟日志
 - **内存看门狗**：超过阈值先重力回收，还不行就重启
 - **全部停止**：顶栏一个按钮，连托管一起暂停，把所有 java 进程按"命令行里含本机数据目录"清干净（别人的 java 一概不碰）
 
+## 1.23.0rc1 新功能
+
+- **独立实例监控**：从当前版本对应的 GitHub Release 下载预编译监控程序，支持 Windows x64、Linux x86_64 和 Linux ARM64。安装前校验 Release 提供的文件大小与 SHA-256 digest，不再要求用户本地构建 Go 程序。
+- **按实例告警开关**：意外退出、低 TPS、启动失败、启动超时、JVM 内存、存档、主存档损坏、Mojang 鉴权和插件 / Mod 异常均可按实例单独配置。关闭外部推送后，事件仍保留在监控页面。
+- **运行异常收敛**：重复插件 / Mod 异常按实例聚合，鉴权不可用告警需持续达到阈值后才推送；启动、存档和内存故障保留明确原因。
+
 ## 命令一览
 
 | 命令 | 干什么 |
@@ -207,9 +214,30 @@ mcauto start 我的服 && mcauto logs 我的服 -f    # 起服并跟日志
 | `mcauto balloon [--apply]` | 气球驱动清单 / 切弹性堆 |
 | `mcauto datadir [路径] --move` | 看/换数据目录（连数据一起搬） |
 | `mcauto host run` | 只跑托管守护进程（生产环境推荐） |
+| `mcauto monitor install/configure/status/test` | 安装和管理选装实例监控 |
 | `mcauto web --port 8413` | 网页面板（给不想开图形界面的机器） |
 | `mcauto upgrade` | 查新版本（默认只提示，不自动换包） |
 | `mcauto uninstall [--purge-data]` | 卸载（写脚本，退出后自己删） |
+
+## 实例监控（选装）
+
+独立监控进程会检查本机 mcauto 实例的意外退出和持续低 TPS，关闭面板后仍可运行。它不会启动或停止 Minecraft，也不替代现有的托管服务。
+
+1. 运行 `mcauto monitor install`。程序会从当前 mcauto 版本对应的 GitHub Release 下载监控二进制，要求资产名匹配且有 GitHub SHA-256 digest；下载失败或校验失败不会安装。支持 Windows x64、Linux x86_64、Linux ARM64。
+2. 运行 `mcauto monitor configure`，或打开网页首页「实例监控」。原生客户端从「监控」页进入同一个浏览器向导。保存会正常停止旧监控进程、替换配置、启动监控，不会重启游戏服。
+3. 选 PushPlus 或使用 TLS 的 SMTP 邮件，也可以两者同时使用。`mcauto monitor test pushplus` / `mcauto monitor test smtp` 可分别测试；PushPlus 接受请求不代表消息已送达，请确认实际收到。`mcauto monitor status` 查看状态，`mcauto monitor stop` 停止监控。
+
+Windows Server 部署脚本可用 `-MonitorAction install` 安装当前版本对应的 GitHub Release 资产；`-MonitorAction configure`、`-MonitorAction status`、`-MonitorAction test` 管理现有部署。该入口使用 `-DataDir` 指定的目录。监控不会随系统重启自动启动。
+
+TPS 需要本机 RCON 和可用的 `tps` 或 `spark tps`，无法采样时不会当成掉刻。默认每 10 秒采样一次，连续 3 次低于 15 TPS 才告警。通知凭据保存在数据目录的 `monitor/config.json`；请不要分享该文件。启用外部通知后，实例名和告警摘要会发送给所选渠道。远程配置请启用面板访问令牌并使用 HTTPS 或 SSH 隧道。
+
+启动未就绪默认在 15 分钟后提醒（可在向导调整），已识别的启动失败、JVM 内存耗尽、存档写入失败或主存档无法读取也会告警。Mojang 鉴权告警默认关闭；开启后，5 分钟内至少出现 3 次明确的服务不可用记录、且首末相隔至少 30 秒才推送。插件 / Mod 异常默认只显示在「实例监控」，按实例勾选后才按相同重复门槛推送；列表保留本次监控最近的 30 组。监控不回放启用前的旧日志。
+
+网页或命令行向导可为每个实例分别设置九类告警的外部推送。默认开启意外退出、持续低 TPS、启动失败、启动超时、JVM 内存耗尽、存档写入失败和主存档读取异常；默认关闭鉴权及插件 / Mod 重复异常推送。关闭推送不影响检测，事件仍显示在「最近的监控事件」中。
+
+更新监控组件时，先 `mcauto monitor stop`，再运行 `mcauto monitor install`；程序会重新下载并校验当前 mcauto 版本的 Release 资产，然后再启动。
+独立监控二进制可用 `--version` 查看其构建版本，应与 `mcauto --version` 一致。预发布版可从对应 Release 的源码安装 `pip install '.[web]'`，再运行 `mcauto monitor install` 下载同版本组件。
+监控二进制不再从本地源码构建或手动指定路径安装；发布资产由 Release 维护，当前版本缺少对应平台资产时必须先发布匹配资产。
 
 ## 自己会查验新版本
 
@@ -265,7 +293,7 @@ sudo systemctl enable --now mcauto@我的服
 
 - **没有数据库**：一台服务器 = 数据目录下一个文件夹 + `mcauto.json`
 - **没有守护进程依赖**：托管就是面板自己（或 `mcauto host run` 单跑）
-- **没有云**：所有数据都在本机，不上传任何东西
+- **本地数据**：实例数据在本机；选装监控启用外部通知后，仅发送告警摘要。
 
 ## 已知限制
 

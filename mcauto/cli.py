@@ -676,6 +676,98 @@ def cmd_host(args, settings: Settings) -> int:
     return 0
 
 
+def cmd_monitor(args, settings: Settings) -> int:
+    from .monitor import ALERT_LABELS, CHANNELS, Monitor
+
+    monitor = Monitor(settings)
+    if args.action == "install":
+        result = monitor.install_release()
+        print(f"已安装监控组件 {result['version']}：{result['asset']}。用 mcauto monitor configure 配置并启动。")
+    elif args.action == "configure":
+        import getpass
+
+        if not sys.stdin.isatty():
+            raise RuntimeError("请在交互式终端运行配置向导")
+        status = monitor.status()
+        cfg = status["config"]
+
+        def value(label, current):
+            return input(f"{label} [{current}]：").strip() or current
+
+        def yes_no(label, enabled):
+            answer = value(f"{label} (y/n)", "y" if enabled else "n").lower()
+            if answer not in ("y", "n"):
+                raise ValueError("请输入 y 或 n")
+            return answer == "y"
+
+        changes = {
+            "interval_seconds": int(value("采样间隔（秒）", cfg["interval_seconds"])),
+            "tps_threshold": float(value("TPS 告警阈值", cfg["tps_threshold"])),
+            "low_samples": int(value("连续低 TPS 次数", cfg["low_samples"])),
+            "startup_timeout_seconds": int(value("启动超时（秒）", cfg["startup_timeout_seconds"])),
+        }
+        alert_settings = dict(cfg["alert_settings"])
+        for name in status["instances"]:
+            current = status["alert_settings"][name]
+            overrides = dict(alert_settings.get(name, {}))
+            for kind, label in ALERT_LABELS.items():
+                enabled = yes_no(f"{name} / {label}", current[kind])
+                if enabled != current[kind]:
+                    overrides[kind] = enabled
+            if overrides:
+                alert_settings[name] = overrides
+        changes["alert_settings"] = alert_settings
+        for channel, label, key, enabled in (
+            ("pushplus", "PushPlus", "token", cfg["pushplus"]["token_set"]),
+            ("smtp", "SMTP 邮件", "password", bool(cfg["smtp"]["host"])),
+        ):
+            enabled = yes_no(f"启用 {label}", enabled)
+            prev = cfg[channel]
+            if not enabled:
+                changes[channel] = {key: "", **({"host": ""} if channel == "smtp" else {})}
+                continue
+            fields = {"topic": "群组编号（可选；输入 - 清除）"} if channel == "pushplus" else {
+                "host": "邮件服务器", "port": "端口", "mode": "加密方式 tls/starttls",
+                "username": "用户名（可选；输入 - 清除）", "sender": "发件地址", "recipient": "收件地址",
+            }
+            changes[channel] = {k: value(label, prev[k]) for k, label in fields.items()}
+            for k in ("topic", "username"):
+                if changes[channel].get(k) == "-":
+                    changes[channel][k] = ""
+            if channel == "smtp":
+                changes[channel]["port"] = int(changes[channel]["port"])
+                if not changes[channel]["username"]:
+                    changes[channel][key] = ""
+                    continue
+            secret = getpass.getpass(f"{label} 凭据（留空保留）: ")
+            if secret:
+                changes[channel][key] = secret
+        print(json.dumps(monitor.save(changes), ensure_ascii=False, indent=2))
+    elif args.action == "test":
+        channels = (args.channel,) if args.channel else CHANNELS
+        if args.channel is None:
+            cfg = monitor.status()["config"]
+            enabled = {"pushplus": cfg["pushplus"]["token_set"], "smtp": bool(cfg["smtp"]["host"])}
+            channels = tuple(channel for channel in channels if enabled[channel])
+            if not channels:
+                raise RuntimeError("没有可测试的渠道，请先完成监控配置向导")
+        failed = False
+        for channel in channels:
+            try:
+                print(f"{channel}: {monitor.test(channel)['detail']}")
+            except RuntimeError as exc:
+                print(f"{channel}: {exc}", file=sys.stderr)
+                failed = True
+        return int(failed)
+    else:
+        if args.action == "start":
+            monitor.start()
+        elif args.action == "stop":
+            monitor.stop()
+        print(json.dumps(monitor.status(), ensure_ascii=False, indent=2))
+    return 0
+
+
 def _yn(value: Any) -> str:
     return "开" if value else "关"
 
@@ -1109,6 +1201,15 @@ def build_parser() -> argparse.ArgumentParser:
     ho = sub.add_parser("host", help="托管守护进程（自动重启 / 定时重启 / 自动备份的运行体）")
     ho.add_argument("action", choices=["run", "status", "backup"], nargs="?", default="run")
 
+    mon = sub.add_parser("monitor", help="选装实例工作状态监控和通知")
+    mon_sub = mon.add_subparsers(dest="action", required=True)
+    mon_sub.add_parser("status", help="查看监控状态和配置")
+    mon_sub.add_parser("configure", help="打开配置向导，保存后启动监控")
+    mon_sub.add_parser("start", help="启动监控")
+    mon_sub.add_parser("stop", help="正常停止监控")
+    mon_sub.add_parser("install", help="从当前 mcauto 版本的 GitHub Release 安装监控程序")
+    mon_sub.add_parser("test", help="发送测试通知").add_argument("channel", choices=["pushplus", "smtp"], nargs="?")
+
     dr = sub.add_parser("doctor", help="开服体检：查出开不起来 / 连不上 / 卡的原因，能自动修的自动修")
     dr.add_argument("name", nargs="?", help="只看这一台；不给就查全部")
     dr.add_argument("--fix", action="store_true", help="把可以自动修的项目直接修掉")
@@ -1386,6 +1487,7 @@ HANDLERS = {
     "backup": cmd_backup,
     "policy": cmd_policy,
     "host": cmd_host,
+    "monitor": cmd_monitor,
     "doctor": cmd_doctor,
     "memory": cmd_memory,
     "bench": cmd_bench,

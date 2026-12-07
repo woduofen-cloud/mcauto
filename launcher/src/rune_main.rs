@@ -20,8 +20,8 @@ use rune::tok::motion;
 use rune::{AppSpec, Color, Cx, El, TextStyle, Waker, col, el, row, text};
 
 /// 面板/启动器的配色，和 web 面板（`webui.py`）同一套。
-/// 与 mcauto 包版本保持一致（打版本时一起改）。
-const VERSION: &str = "1.22.2";
+/// 由 Cargo 构建脚本从 mcauto 包版本读取。
+const VERSION: &str = env!("MCAUTO_VERSION");
 const BG: Color = rgb(0x0B, 0x0D, 0x17);
 const CARD: Color = rgb(0x16, 0x1A, 0x2B);
 const CARD_ON: Color = rgb(0x1E, 0x1B, 0x3A);
@@ -625,8 +625,7 @@ fn main() {
                     "vendor · jar 3 · 轮子 28 · JDK 1",
                     "3.12.10（包内自带）python.exe",
                     "用包里的轮子装好了，全程没联网",
-                    // 版本号与上面的 const VERSION 同步（grep 一起改）
-        "已经是 1.21.0，跳过",
+                    concat!("已经是 ", env!("MCAUTO_VERSION"), "，跳过"),
                     "Java 21 · jdk-21.0.13.1+2",
                     "http://127.0.0.1:8413/ 已就绪",
                     "已用默认浏览器打开",
