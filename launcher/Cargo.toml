@@ -3,6 +3,7 @@ name = "mcauto-launcher"
 version = "1.23.0-rc.1"
 edition = "2021"
 publish = false
+build = "../shared/mcauto-version.rs"
 
 # 零依赖：只用 user32/gdi32/kernel32/msimg32/dwmapi 这些系统 DLL。
 # 产物实际 230 KB 左右。构建要么有 MSVC 的 import lib，要么像本项目一样用 xwin 下的一套 -Lnative。

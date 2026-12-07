@@ -537,8 +537,8 @@ unsafe fn paint(hwnd: Hwnd) {
     // 标题
     g.text("mcauto", px(26), px(14), px(220), fonts.title, TEXT, DT_LEFT);
     g.text("一键开服", px(150), px(24), px(200), fonts.body, DIM, DT_LEFT);
-    let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
-    g.text(&ver, w - px(120), px(24), px(90), fonts.small, FAINT, DT_RIGHT);
+    let ver = concat!("v", env!("MCAUTO_VERSION"));
+    g.text(ver, w - px(120), px(24), px(90), fonts.small, FAINT, DT_RIGHT);
 
     // 两张来源卡片
     for (idx, (title, sub, rc_card)) in [

@@ -29,6 +29,7 @@
 - [跑分](#跑分在一个一次性世界里量不碰你的存档)
 - [内存：堆与气球](#内存堆钉在哪气球能收多少)
 - [托管](#托管崩了自己起到点自己备份)
+- [实例监控（选装）](#实例监控选装)
 - [公网：云服务器 / 自己电脑](#公网云服务器--自己电脑一键穿透)
 - [Windows Server / VPS 部署](#windows-server--vps-部署)
 - [命令一览](#命令一览)
@@ -213,7 +214,7 @@ mcauto start 我的服 && mcauto logs 我的服 -f    # 起服并跟日志
 | `mcauto balloon [--apply]` | 气球驱动清单 / 切弹性堆 |
 | `mcauto datadir [路径] --move` | 看/换数据目录（连数据一起搬） |
 | `mcauto host run` | 只跑托管守护进程（生产环境推荐） |
-| `mcauto monitor configure/status/test` | 管理选装实例监控和通知 |
+| `mcauto monitor install/configure/status/test` | 安装和管理选装实例监控 |
 | `mcauto web --port 8413` | 网页面板（给不想开图形界面的机器） |
 | `mcauto upgrade` | 查新版本（默认只提示，不自动换包） |
 | `mcauto uninstall [--purge-data]` | 卸载（写脚本，退出后自己删） |
@@ -235,6 +236,7 @@ TPS 需要本机 RCON 和可用的 `tps` 或 `spark tps`，无法采样时不会
 网页或命令行向导可为每个实例分别设置九类告警的外部推送。默认开启意外退出、持续低 TPS、启动失败、启动超时、JVM 内存耗尽、存档写入失败和主存档读取异常；默认关闭鉴权及插件 / Mod 重复异常推送。关闭推送不影响检测，事件仍显示在「最近的监控事件」中。
 
 更新监控组件时，先 `mcauto monitor stop`，再运行 `mcauto monitor install`；程序会重新下载并校验当前 mcauto 版本的 Release 资产，然后再启动。
+独立监控二进制可用 `--version` 查看其构建版本，应与 `mcauto --version` 一致。预发布版可从对应 Release 的源码安装 `pip install '.[web]'`，再运行 `mcauto monitor install` 下载同版本组件。
 监控二进制不再从本地源码构建或手动指定路径安装；发布资产由 Release 维护，当前版本缺少对应平台资产时必须先发布匹配资产。
 
 ## 自己会查验新版本

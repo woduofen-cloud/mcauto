@@ -20,6 +20,9 @@ import (
 	"time"
 )
 
+// Release builds set version from mcauto.__version__ with go build -ldflags.
+var version = "dev"
+
 type result struct {
 	OK     bool   `json:"ok"`
 	Detail string `json:"detail"`
@@ -35,7 +38,7 @@ func main() {
 }
 
 func command(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	const usage = "用法：mcauto-monitor run --home <数据目录> | validate | test --channel pushplus|smtp"
+	const usage = "用法：mcauto-monitor --version | run --home <数据目录> | validate | test --channel pushplus|smtp"
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, usage)
 		return 2
@@ -43,6 +46,13 @@ func command(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // Never echo arbitrary arguments.
 	switch args[0] {
+	case "--version":
+		if len(args) != 1 {
+			fmt.Fprintln(stderr, usage)
+			return 2
+		}
+		fmt.Fprintln(stdout, "mcauto-monitor", version)
+		return 0
 	case "validate", "test":
 		isTest := args[0] == "test"
 		var channel string

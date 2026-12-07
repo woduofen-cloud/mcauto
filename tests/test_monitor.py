@@ -1,3 +1,5 @@
+import hashlib
+import io
 import json
 import os
 import subprocess
@@ -9,6 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from mcauto.config import Settings
+from mcauto import monitor as monitor_mod
+from mcauto.update import equal_or_newer_than
 from mcauto.monitor import Monitor, _atomic
 
 
@@ -29,23 +33,25 @@ class MonitorConfigTests(unittest.TestCase):
                 self.monitor.save({"low_samples": -1})
         self.assertEqual(self.monitor.config_path.read_bytes(), data)
 
-    def test_install_release_requires_matching_sha256_asset(self):
-        self.monitor.directory.mkdir(mode=0o700)
-        with patch("mcauto.monitor.monitor_asset_name", return_value="mcauto-monitor-v1.23.0rc1-windows-x64.exe"), \
-             patch("mcauto.monitor._release_json", return_value={"tag_name": "v1.23.0rc1", "assets": [{"name": "mcauto-monitor-v1.23.0rc1-windows-x64.exe", "browser_download_url": "https://example.invalid/monitor.exe", "size": 3}]}):
-            with self.assertRaisesRegex(RuntimeError, "缺少已校验监控资产"):
+    def test_install_release_checks_real_bytes_before_replacement(self):
+        name = monitor_mod.monitor_asset_name()
+        tag = monitor_mod.MONITOR_TAG
+        binary = b"verified monitor binary"
+        url = f"https://github.com/{monitor_mod.MONITOR_REPO}/releases/download/{tag}/{name}"
+        asset = {"name": name, "browser_download_url": url, "size": len(binary),
+                 "digest": "sha256:" + hashlib.sha256(binary).hexdigest()}
+        release = {"tag_name": tag, "assets": [asset]}
+        with patch.object(monitor_mod, "_release_json", return_value=release), \
+             patch.object(monitor_mod.urllib.request, "urlopen", return_value=io.BytesIO(binary)) as download:
+            self.assertEqual(self.monitor.install_release()["version"], tag)
+        self.assertEqual(download.call_args.args[0].full_url, url)
+        self.assertEqual(self.monitor.binary.read_bytes(), binary)
+        with patch.object(monitor_mod, "_release_json", return_value=release), \
+             patch.object(monitor_mod.urllib.request, "urlopen", return_value=io.BytesIO(b"x" * len(binary))):
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
                 self.monitor.install_release()
-
-    def test_install_release_verifies_digest_before_installing(self):
-        asset = {"name": "mcauto-monitor-v1.23.0rc1-windows-x64.exe", "browser_download_url": "https://example.invalid/monitor.exe", "size": 3, "digest": "sha256:abc"}
-        with patch("mcauto.monitor.monitor_asset_name", return_value=asset["name"]), \
-             patch("mcauto.monitor._release_json", return_value={"tag_name": "v1.23.0rc1", "assets": [asset]}), \
-             patch("mcauto.monitor._download_asset") as download, \
-             patch.object(self.monitor, "_install_file") as install:
-            result = self.monitor.install_release()
-        download.assert_called_once()
-        install.assert_called_once()
-        self.assertEqual(result["digest"], asset["digest"])
+        self.assertEqual(self.monitor.binary.read_bytes(), binary)
+        self.assertEqual(list(self.monitor.directory.glob(".monitor-download-*")), [])
 
     def test_config_save_stops_then_replaces_then_starts_and_redacts(self):
         self.monitor.directory.mkdir(mode=0o700)
@@ -75,12 +81,27 @@ class MonitorConfigTests(unittest.TestCase):
         self.assertFalse(result["config"]["smtp"]["password_set"])
         self.assertNotIn("private-token", json.dumps(result))
 
-    def test_install_release_rejects_missing_size_metadata(self):
-        self.monitor.directory.mkdir(mode=0o700)
-        with patch("mcauto.monitor.monitor_asset_name", return_value="mcauto-monitor-v1.22.9-windows-x64.exe"), \
-             patch("mcauto.monitor._release_json", return_value={"assets": [{"name": "mcauto-monitor-v1.22.9-windows-x64.exe", "digest": "sha256:abc", "browser_download_url": "https://example.invalid/monitor.exe"}]}):
-            with self.assertRaisesRegex(RuntimeError, "缺少已校验监控资产"):
-                self.monitor.install_release()
+    def test_install_release_rejects_unmatched_or_unverifiable_asset(self):
+        name = monitor_mod.monitor_asset_name()
+        tag = monitor_mod.MONITOR_TAG
+        asset = {"name": name, "browser_download_url":
+                 f"https://github.com/{monitor_mod.MONITOR_REPO}/releases/download/{tag}/{name}",
+                 "size": 3, "digest": "sha256:" + "a" * 64}
+        for other_tag, overrides in (("v0.0.0", {}), (tag, {"size": None}),
+                                     (tag, {"digest": None}), (tag, {"digest": "sha256:abc"}),
+                                     (tag, {"browser_download_url": "https://example.invalid/monitor"})):
+            with self.subTest(tag=other_tag, overrides=overrides), \
+                 patch.object(monitor_mod, "_release_json", return_value={
+                     "tag_name": other_tag, "assets": [{**asset, **overrides}]}), \
+                 patch.object(monitor_mod, "_download_asset") as download:
+                with self.assertRaises(RuntimeError):
+                    self.monitor.install_release()
+                download.assert_not_called()
+
+    def test_final_version_is_newer_than_release_candidate(self):
+        self.assertFalse(equal_or_newer_than("1.23.0rc1", "v1.23.0"))
+        self.assertTrue(equal_or_newer_than("1.23.0", "v1.23.0rc1"))
+        self.assertTrue(equal_or_newer_than("1.23.0-rc.10", "v1.23.0rc2"))
 
     def test_failed_new_start_restores_previous_configuration(self):
         self.monitor.directory.mkdir(mode=0o700)

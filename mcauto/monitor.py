@@ -3,55 +3,66 @@ from __future__ import annotations
 
 import copy
 import csv
+import hashlib
 import http.client
 import json
 import os
+import platform
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-import hashlib
-import platform
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
+
+from . import __version__
 from .config import Settings
 from .manager import pid_alive
 
 MONITOR_REPO = "woduofen-cloud/mcauto"
-MONITOR_VERSION = __import__("mcauto").__version__
-MONITOR_RELEASE_URL = f"https://api.github.com/repos/{MONITOR_REPO}/releases/tags/v{MONITOR_VERSION}"
+MONITOR_TAG = f"v{__version__}"
+MONITOR_RELEASE_URL = f"https://api.github.com/repos/{MONITOR_REPO}/releases/tags/{MONITOR_TAG}"
+_MAX_ASSET_BYTES = 512 * 1024 * 1024
+
 
 def monitor_asset_name() -> str:
     machine = platform.machine().lower()
     if os.name == "nt" and machine in ("amd64", "x86_64", "x64"):
-        return f"mcauto-monitor-v{MONITOR_VERSION}-windows-x64.exe"
+        return f"mcauto-monitor-{MONITOR_TAG}-windows-x64.exe"
     if sys.platform == "linux" and machine in ("x86_64", "amd64"):
-        return f"mcauto-monitor-v{MONITOR_VERSION}-linux-x86_64"
+        return f"mcauto-monitor-{MONITOR_TAG}-linux-x86_64"
     if sys.platform == "linux" and machine in ("aarch64", "arm64"):
-        return f"mcauto-monitor-v{MONITOR_VERSION}-linux-arm64"
+        return f"mcauto-monitor-{MONITOR_TAG}-linux-arm64"
     raise RuntimeError("当前平台不在监控程序发布范围内（支持 Windows x64、Linux x86_64、Linux ARM64）")
 
 def _release_json() -> dict[str, Any]:
     request = urllib.request.Request(MONITOR_RELEASE_URL, headers={"Accept": "application/vnd.github+json", "User-Agent": "mcauto"})
     with urllib.request.urlopen(request, timeout=30) as response:
         data = json.loads(response.read(1 << 20).decode("utf-8"))
-    if not isinstance(data, dict): raise ValueError("GitHub 返回格式无效")
+    if not isinstance(data, dict):
+        raise ValueError("GitHub 返回格式无效")
     return data
 
 def _download_asset(url: str, target: Path, digest: str, size: int) -> None:
-    if size <= 0: raise ValueError("监控程序缺少有效大小校验")
     request = urllib.request.Request(url, headers={"User-Agent": "mcauto"})
-    hasher = hashlib.sha256(); total = 0
+    hasher = hashlib.sha256()
+    total = 0
     with urllib.request.urlopen(request, timeout=180) as response, target.open("wb") as handle:
         while chunk := response.read(1 << 20):
             total += len(chunk)
-            if total > 512 * 1024 * 1024: raise ValueError("监控程序下载文件过大")
-            hasher.update(chunk); handle.write(chunk)
-    if total != size: raise ValueError("监控程序下载大小校验失败")
-    if hasher.hexdigest().lower() != digest.lower(): raise ValueError("监控程序 SHA-256 校验失败")
+            if total > size:
+                raise ValueError("监控程序下载大小校验失败")
+            hasher.update(chunk)
+            handle.write(chunk)
+    if total != size:
+        raise ValueError("监控程序下载大小校验失败")
+    if hasher.hexdigest() != digest.lower():
+        raise ValueError("监控程序 SHA-256 校验失败")
 
 
 DEFAULTS = {
@@ -290,21 +301,29 @@ class Monitor:
             release = _release_json()
         except (OSError, ValueError) as exc:
             raise RuntimeError(f"读取 GitHub 监控发布信息失败：{exc}") from exc
-        asset = next((item for item in release.get("assets", []) if item.get("name") == name), None)
-        digest = str(asset.get("digest") or "") if asset else ""
-        size = int(asset.get("size") or 0) if asset else 0
-        if not asset or not digest.startswith("sha256:") or size <= 0 or not asset.get("browser_download_url"):
+        if release.get("tag_name") != MONITOR_TAG:
+            raise RuntimeError(f"GitHub 返回的发布版本与 {MONITOR_TAG} 不一致")
+        assets = release.get("assets")
+        if not isinstance(assets, list):
+            raise RuntimeError("GitHub 监控发布资产清单无效")
+        asset = next((item for item in assets if isinstance(item, dict) and item.get("name") == name), {})
+        digest = asset.get("digest")
+        size = asset.get("size")
+        url = f"https://github.com/{MONITOR_REPO}/releases/download/{MONITOR_TAG}/{name}"
+        if (not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest)
+                or type(size) is not int or not 0 < size <= _MAX_ASSET_BYTES
+                or asset.get("browser_download_url") != url):
             raise RuntimeError(f"当前版本的 GitHub Release 缺少已校验监控资产：{name}")
         _private_directory(self.directory)
         fd, tmp_name = tempfile.mkstemp(dir=self.directory, prefix=".monitor-download-")
         os.close(fd)
         tmp = Path(tmp_name)
         try:
-            _download_asset(str(asset["browser_download_url"]), tmp, digest[7:], size)
+            _download_asset(url, tmp, digest[7:], size)
             self._install_file(tmp)
         finally:
             tmp.unlink(missing_ok=True)
-        return {"version": release.get("tag_name"), "asset": name, "digest": digest}
+        return {"version": MONITOR_TAG, "asset": name, "digest": digest}
 
     def _install_file(self, source: Path) -> None:
         with self._locked():
