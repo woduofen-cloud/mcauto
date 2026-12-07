@@ -33,10 +33,64 @@ type config struct {
 	TPSThreshold          float64
 	LowSamples            int
 	StartupTimeoutSeconds int
+	AlertSettings         map[string]map[string]bool
 	AuthAlerts            bool
 	RepeatedPluginAlerts  map[string]bool
 	PushPlus              pushPlusConfig
 	SMTP                  smtpConfig
+}
+
+const (
+	alertCrash        = "crash"
+	alertLowTPS       = "low_tps"
+	alertStartFailed  = "start_failed"
+	alertStartTimeout = "start_timeout"
+	alertOOM          = "oom"
+	alertSaveFailed   = "save_failed"
+	alertWorldCorrupt = "world_corrupt"
+	alertAuth         = "auth"
+	alertPlugin       = "plugin"
+)
+
+var alertNames = map[string]bool{
+	alertCrash: true, alertLowTPS: true, alertStartFailed: true, alertStartTimeout: true,
+	alertOOM: true, alertSaveFailed: true, alertWorldCorrupt: true, alertAuth: true, alertPlugin: true,
+}
+
+func (cfg config) enabled(instance, alert string) bool {
+	if settings, ok := cfg.AlertSettings[instance]; ok {
+		if enabled, exists := settings[alert]; exists {
+			return enabled
+		}
+	}
+	if alert == alertAuth {
+		return cfg.AuthAlerts
+	}
+	if alert == alertPlugin {
+		return cfg.RepeatedPluginAlerts[instance]
+	}
+	return true
+}
+
+func readAlertSettings(d *json.Decoder) (map[string]map[string]bool, error) {
+	var raw map[string]map[string]bool
+	if err := d.Decode(&raw); err != nil {
+		return nil, errors.New("监控告警开关格式错误")
+	}
+	if len(raw) > 256 {
+		return nil, errors.New("监控实例数量超过限制")
+	}
+	for instance, settings := range raw {
+		if !instanceName.MatchString(instance) || len(settings) > len(alertNames) {
+			return nil, errors.New("监控实例告警开关无效")
+		}
+		for name := range settings {
+			if !alertNames[name] {
+				return nil, errors.New("监控告警类型无效")
+			}
+		}
+	}
+	return raw, nil
 }
 
 type pushPlusConfig struct {
@@ -65,7 +119,7 @@ func readConfig(r io.Reader) (config, error) {
 	if !utf8.Valid(data) {
 		return config{}, errors.New("监控配置必须为 UTF-8")
 	}
-	cfg := config{IntervalSeconds: 10, TPSThreshold: 15, LowSamples: 3, StartupTimeoutSeconds: 900}
+	cfg := config{IntervalSeconds: 10, TPSThreshold: 15, LowSamples: 3, StartupTimeoutSeconds: 900, AlertSettings: map[string]map[string]bool{}}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
 	if err := readConfigObject(d, "", map[string]any{
@@ -73,6 +127,7 @@ func readConfig(r io.Reader) (config, error) {
 		"tps_threshold":           &cfg.TPSThreshold,
 		"low_samples":             &cfg.LowSamples,
 		"startup_timeout_seconds": &cfg.StartupTimeoutSeconds,
+		"alert_settings":          &cfg.AlertSettings,
 		"auth_alerts":             &cfg.AuthAlerts,
 		"repeated_plugin_alerts":  &cfg.RepeatedPluginAlerts,
 		"pushplus": map[string]any{
@@ -105,6 +160,19 @@ func readConfig(r io.Reader) (config, error) {
 	}
 	if cfg.StartupTimeoutSeconds < 60 || cfg.StartupTimeoutSeconds > 7200 {
 		return config{}, errors.New("启动超时必须为 60–7200 秒")
+	}
+	if cfg.AlertSettings == nil {
+		cfg.AlertSettings = map[string]map[string]bool{}
+	}
+	for instance, settings := range cfg.AlertSettings {
+		if !instanceName.MatchString(instance) || len(settings) > len(alertNames) {
+			return config{}, errors.New("监控实例告警开关无效")
+		}
+		for name := range settings {
+			if !alertNames[name] {
+				return config{}, errors.New("监控告警类型无效")
+			}
+		}
 	}
 	if cfg.PushPlus.Token == "" && cfg.SMTP.Host == "" {
 		return config{}, errors.New("至少启用 PushPlus 或 SMTP 中的一种通知方式")
@@ -163,6 +231,48 @@ func readConfigValue(d *json.Decoder, dst any) bool {
 		v, ok := t.(bool)
 		*p = v
 		return ok
+	case *map[string]map[string]bool:
+		if t != json.Delim('{') {
+			return false
+		}
+		raw := make(map[string]map[string]bool)
+		for d.More() {
+			key, err := d.Token()
+			instance, ok := key.(string)
+			if err != nil || !ok || !instanceName.MatchString(instance) || raw[instance] != nil || len(raw) >= 256 {
+				return false
+			}
+			open, err := d.Token()
+			if err != nil || open != json.Delim('{') {
+				return false
+			}
+			settings := make(map[string]bool)
+			for d.More() {
+				field, err := d.Token()
+				name, ok := field.(string)
+				if err != nil || !ok || !alertNames[name] || len(settings) >= len(alertNames) {
+					return false
+				}
+				if _, exists := settings[name]; exists {
+					return false
+				}
+				value, err := d.Token()
+				enabled, ok := value.(bool)
+				if err != nil || !ok {
+					return false
+				}
+				settings[name] = enabled
+			}
+			if end, err := d.Token(); err != nil || end != json.Delim('}') {
+				return false
+			}
+			raw[instance] = settings
+		}
+		if end, err := d.Token(); err != nil || end != json.Delim('}') {
+			return false
+		}
+		*p = raw
+		return true
 	case *map[string]bool:
 		if t != json.Delim('[') {
 			return false

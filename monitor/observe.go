@@ -183,10 +183,13 @@ func (o observer) scan(ctx context.Context, states map[string]instanceState, wat
 			watch = &logWatch{}
 			watches[name] = watch
 		}
-		obs.stopping = obs.stopping || (state.stopping && (obs.run.pid == 0 || obs.run == state.run))
-		merged := watch.scan(dir, name, obs, baseline, time.Now(), o.cfg, o.history, func(alert logAlert) {
-			enqueue(delivery{name, "Minecraft · " + string(alert.kind), alert.detail})
-		})
+		emit := func(alert logAlert) {
+			o.history.record(name, string(alert.kind), alert.detail, time.Now())
+			if o.cfg.enabled(name, alertKey(alert.kind)) {
+				enqueue(delivery{name, "Minecraft · " + string(alert.kind), alert.detail})
+			}
+		}
+		merged := watch.scan(dir, name, obs, baseline, time.Now(), o.cfg, o.history, emit)
 		evt := state.update(obs, o.cfg.TPSThreshold, o.cfg.LowSamples)
 		if state.wasRunning {
 			states[name] = state
@@ -194,7 +197,11 @@ func (o observer) scan(ctx context.Context, states map[string]instanceState, wat
 			delete(states, name)
 		}
 		if evt != noEvent && !(evt == unexpectedExit && merged) {
-			enqueue(o.alert(name, evt, obs.tps))
+			alert := o.alert(name, evt, obs.tps)
+			o.history.record(name, alert.title, alert.body, time.Now())
+			if o.cfg.enabled(name, map[event]string{unexpectedExit: alertCrash, lowTPS: alertLowTPS}[evt]) {
+				enqueue(alert)
+			}
 		}
 	}
 	for name := range states {

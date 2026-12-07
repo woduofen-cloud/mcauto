@@ -130,15 +130,11 @@ func TestOptionalAlertsAreGroupedAndScoped(t *testing.T) {
 	if rows := history.recent(); len(rows) != 2 || rows[0].Count != 3 || rows[1].Count != 3 || rows[0].Component != "Example" {
 		t.Fatalf("bad incident grouping: %v", rows)
 	}
-	if len(got) != 1 || got[0].kind != pluginError {
-		t.Fatalf("unexpected pushes: %v", got)
+	if len(got) != 3 || got[0].kind != pluginError || got[1].kind != pluginError || got[2].kind != authUnavailable {
+		t.Fatalf("unexpected detections: %v", got)
 	}
-	cfg.AuthAlerts = true
-	for _, elapsed := range []time.Duration{0, 15 * time.Second, 30 * time.Second, 45 * time.Second} {
-		a.line("enabled", auth, start.Add(time.Minute+elapsed), cfg, history, emit)
-	}
-	if len(got) != 2 || got[1].kind != authUnavailable {
-		t.Fatalf("unexpected pushes: %v", got)
+	if len(got) != 3 || got[2].kind != authUnavailable {
+		t.Fatalf("unexpected auth detection: %v", got)
 	}
 }
 

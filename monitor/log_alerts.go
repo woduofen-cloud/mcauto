@@ -32,6 +32,29 @@ type logAlert struct {
 	detail string
 }
 
+func alertKey(kind alertKind) string {
+	switch kind {
+	case logUnexpectedExit:
+		return alertCrash
+	case startFailed:
+		return alertStartFailed
+	case startSlow:
+		return alertStartTimeout
+	case outOfMemory:
+		return alertOOM
+	case saveFailed:
+		return alertSaveFailed
+	case worldCorrupt:
+		return alertWorldCorrupt
+	case authUnavailable:
+		return alertAuth
+	case pluginError:
+		return alertPlugin
+	default:
+		return string(kind)
+	}
+}
+
 type pluginIncident struct {
 	Instance  string    `json:"instance"`
 	Component string    `json:"component"`
@@ -240,7 +263,7 @@ func (s *logWatch) line(name, line string, now time.Time, cfg config, history *i
 		s.critical = true
 		s.criticalAt = now
 		s.send(now, worldCorrupt, "服务端报告主存档 level.dat 损坏或读取失败；请检查存档及备份。", emit)
-	case s.ready && cfg.AuthAlerts && (bad || level == "WARN") && authFailure(message):
+	case s.ready && (bad || level == "WARN") && authFailure(message):
 		if at, recent := recentRepeatTime(line, now); recent && s.auth.add(at) {
 			s.send(now, authUnavailable, "服务端多次报告会话鉴权不可用；请检查服务器到 Mojang 的连接。", emit)
 		}
@@ -264,7 +287,7 @@ func (s *logWatch) line(name, line string, now time.Time, cfg config, history *i
 		}
 		at, recent := recentRepeatTime(line, now)
 		history.record(name, component, rule.reason, at)
-		if recent && cfg.RepeatedPluginAlerts[name] && (s.ready || !s.readyKnown) {
+		if recent && (s.ready || !s.readyKnown) {
 			if s.plugins == nil {
 				s.plugins = make(map[[2]string]repeats)
 			}

@@ -79,13 +79,18 @@ class MonitorConfigTests(unittest.TestCase):
         started = json.loads(proc.stdout)
         self.assertEqual(monitor.status()["pid"], started["pid"])
         updated = monitor.save({"interval_seconds": 20, "startup_timeout_seconds": 120,
-                                "auth_alerts": True, "repeated_plugin_alerts": ["example"]})
+                                "alert_settings": {"example": {
+                                    "crash": False, "low_tps": True, "start_failed": True,
+                                    "start_timeout": True, "oom": True, "save_failed": True,
+                                    "world_corrupt": True, "auth": True, "plugin": False,
+                                }}})
         self.assertTrue(updated["running"])
         self.assertNotEqual(updated["pid"], started["pid"])
         self.assertEqual(updated["config"]["interval_seconds"], 20)
         self.assertEqual(updated["config"]["startup_timeout_seconds"], 120)
-        self.assertTrue(updated["config"]["auth_alerts"])
-        self.assertEqual(updated["config"]["repeated_plugin_alerts"], ["example"])
+        self.assertFalse(updated["config"]["alert_settings"]["example"]["crash"])
+        self.assertTrue(updated["config"]["alert_settings"]["example"]["auth"])
+        self.assertFalse(updated["config"]["alert_settings"]["example"]["plugin"])
         monitor.stop()
         self.assertFalse(monitor.status()["running"])
 

@@ -487,7 +487,9 @@ def create_app(
     @app.get("/api/monitor")
     def monitor_status(request: Request) -> dict[str, Any]:
         monitor_access(request)
-        return monitor_call(monitor.status)
+        data = monitor_call(monitor.status)
+        data["alert_settings"] = monitor_call(monitor.alert_settings)
+        return data
 
     @app.post("/api/monitor/config")
     def monitor_config(request: Request, body: dict[str, Any]) -> dict[str, Any]:

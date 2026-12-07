@@ -21,12 +21,13 @@ from .manager import pid_alive
 
 DEFAULTS = {
     "interval_seconds": 10, "tps_threshold": 15, "low_samples": 3,
-    "startup_timeout_seconds": 900, "auth_alerts": False, "repeated_plugin_alerts": [],
+    "startup_timeout_seconds": 900, "alert_settings": {},
+    "auth_alerts": False, "repeated_plugin_alerts": [],
     "pushplus": {"token": "", "topic": ""},
-    "smtp": {"host": "", "port": 465, "mode": "tls", "username": "", "password": "",
-             "sender": "", "recipient": ""},
+    "smtp": {"host": "", "port": 465, "mode": "tls", "username": "", "password": "", "sender": "", "recipient": ""},
 }
 CHANNELS = ("pushplus", "smtp")
+ALERT_TYPES = ("crash", "low_tps", "start_failed", "start_timeout", "oom", "save_failed", "world_corrupt", "auth", "plugin")
 _SECRET = {"pushplus": "token", "smtp": "password"}
 
 
@@ -90,7 +91,21 @@ def _merge(config: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
     for key, value in changes.items():
         if key not in DEFAULTS:
             raise ValueError("存在不支持的监控设置")
-        if key in CHANNELS:
+        if key == "alert_settings":
+            if not isinstance(value, dict) or len(value) > 256:
+                raise ValueError("实例告警设置无效")
+            normalized = {}
+            for name, settings in value.items():
+                if (not isinstance(name, str) or not name.isascii() or not name or len(name) > 64
+                        or name[0] in ".-" or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for c in name)):
+                    raise ValueError("实例告警设置无效")
+                if not isinstance(settings, dict) or set(settings) - set(ALERT_TYPES):
+                    raise ValueError("实例告警设置无效")
+                if any(type(enabled) is not bool for enabled in settings.values()):
+                    raise ValueError("实例告警设置无效")
+                normalized[name] = dict(settings)
+            result[key] = normalized
+        elif key in CHANNELS:
             if not isinstance(value, dict) or value.keys() - DEFAULTS[key].keys():
                 raise ValueError(f"{key} 通知设置无效")
             result[key].update(value)
@@ -209,6 +224,10 @@ class Monitor:
                       and (p / "mcauto.json").is_file() and 0 < len(p.name) <= 64
                       and p.name[0] not in ".-" and p.name.isascii()
                       and all(c.isalnum() or c in "._-" for c in p.name))
+    def alert_settings(self) -> dict[str, dict[str, bool]]:
+        settings = self._config().get("alert_settings") or {}
+        return {name: {kind: bool(values.get(kind, kind not in ("auth", "plugin")))
+                       for kind in ALERT_TYPES} for name, values in settings.items()}
 
     def _require_binary(self) -> None:
         if not self.binary.is_file():

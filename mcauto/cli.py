@@ -677,7 +677,7 @@ def cmd_host(args, settings: Settings) -> int:
 
 
 def cmd_monitor(args, settings: Settings) -> int:
-    from .monitor import CHANNELS, Monitor
+    from .monitor import ALERT_TYPES, CHANNELS, Monitor
 
     monitor = Monitor(settings)
     if args.action == "install":
@@ -704,10 +704,15 @@ def cmd_monitor(args, settings: Settings) -> int:
             "tps_threshold": float(value("TPS 告警阈值", cfg["tps_threshold"])),
             "low_samples": int(value("连续低 TPS 次数", cfg["low_samples"])),
             "startup_timeout_seconds": int(value("启动超时（秒）", cfg["startup_timeout_seconds"])),
-            "auth_alerts": yes_no("推送 Mojang 鉴权持续不可用", cfg["auth_alerts"]),
-            "repeated_plugin_alerts": [name for name in monitor.instances() if yes_no(
-                f"推送 {name} 的重复插件 / Mod 异常", name in cfg["repeated_plugin_alerts"])],
         }
+        all_instances = monitor.instances()
+        settings = {}
+        for name in all_instances:
+            settings[name] = {kind: yes_no(f"{name} / {kind}", kind not in ("auth", "plugin"))
+                              for kind in ALERT_TYPES}
+        changes["alert_settings"] = settings
+        changes["auth_alerts"] = False
+        changes["repeated_plugin_alerts"] = []
         for channel, label, key, enabled in (
             ("pushplus", "PushPlus", "token", cfg["pushplus"]["token_set"]),
             ("smtp", "SMTP 邮件", "password", bool(cfg["smtp"]["host"])),
