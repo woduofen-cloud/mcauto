@@ -1,0 +1,44 @@
+name: release-monitor
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  monitor:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            goos: windows
+            goarch: amd64
+            suffix: windows-x64.exe
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            suffix: linux-x86_64
+          - os: ubuntu-latest
+            goos: linux
+            goarch: arm64
+            suffix: linux-arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache: false
+      - name: Build monitor binary
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: go build -trimpath -ldflags='-s -w' -o "mcauto-monitor-${GITHUB_REF_NAME}-${{ matrix.suffix }}" ./monitor
+      - name: Upload monitor binary to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: mcauto-monitor-${{ github.ref_name }}-${{ matrix.suffix }}
+          fail_on_unmatched_files: true

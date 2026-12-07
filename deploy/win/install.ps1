@@ -36,7 +36,6 @@ param(
     [string]$SourceDir = "",
     [ValidateSet("install", "configure", "status", "test", "start", "stop")]
     [string]$MonitorAction = "",
-    [string]$MonitorBinary = "",
     [switch]$WhatIf
 )
 
@@ -390,10 +389,7 @@ if ($MonitorAction) {
     if (-not (Test-Path -LiteralPath $monitorPython -PathType Leaf)) { throw "请先部署 mcauto，或用 -DataDir 指定现有部署目录。" }
     $env:MCAUTO_HOME = $DataDir
     $monitorArgs = @("-m", "mcauto.cli", "monitor", $MonitorAction)
-    if ($MonitorAction -eq "install") {
-        if (-not $MonitorBinary) { throw "请用 -MonitorBinary 指定 mcauto-monitor.exe 路径。" }
-        $monitorArgs += $MonitorBinary
-    }
+    if ($MonitorAction -eq "install") { Say "从当前 mcauto 版本的 GitHub Release 下载并校验监控程序" "step" }
     & $monitorPython @monitorArgs
     exit $LASTEXITCODE
 }

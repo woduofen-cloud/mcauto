@@ -681,8 +681,8 @@ def cmd_monitor(args, settings: Settings) -> int:
 
     monitor = Monitor(settings)
     if args.action == "install":
-        monitor.install(Path(args.binary))
-        print("已安装监控组件。用 mcauto monitor configure 配置并启动。")
+        result = monitor.install_release()
+        print(f"已安装监控组件 {result['version']}：{result['asset']}。用 mcauto monitor configure 配置并启动。")
     elif args.action == "configure":
         import getpass
 
@@ -1207,7 +1207,7 @@ def build_parser() -> argparse.ArgumentParser:
     mon_sub.add_parser("configure", help="打开配置向导，保存后启动监控")
     mon_sub.add_parser("start", help="启动监控")
     mon_sub.add_parser("stop", help="正常停止监控")
-    mon_sub.add_parser("install", help="安装本地监控程序，不启动").add_argument("binary")
+    mon_sub.add_parser("install", help="从当前 mcauto 版本的 GitHub Release 安装监控程序")
     mon_sub.add_parser("test", help="发送测试通知").add_argument("channel", choices=["pushplus", "smtp"], nargs="?")
 
     dr = sub.add_parser("doctor", help="开服体检：查出开不起来 / 连不上 / 卡的原因，能自动修的自动修")

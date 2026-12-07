@@ -216,11 +216,11 @@ mcauto start 我的服 && mcauto logs 我的服 -f    # 起服并跟日志
 
 独立监控进程会检查本机 mcauto 实例的意外退出和持续低 TPS，关闭面板后仍可运行。它不会启动或停止 Minecraft，也不替代现有的托管服务。
 
-1. 用 Go 1.22 或更新版本，在源码的 `monitor/` 目录执行 `go build -o mcauto-monitor .`（Windows 输出名用 `mcauto-monitor.exe`）。把与目标系统、架构匹配的文件交给 `mcauto monitor install <文件路径>`。安装不会启动监控。
+1. 运行 `mcauto monitor install`。程序会从当前 mcauto 版本对应的 GitHub Release 下载监控二进制，要求资产名匹配且有 GitHub SHA-256 digest；下载失败或校验失败不会安装。支持 Windows x64、Linux x86_64、Linux ARM64。
 2. 运行 `mcauto monitor configure`，或打开网页首页「实例监控」。原生客户端从「监控」页进入同一个浏览器向导。保存会正常停止旧监控进程、替换配置、启动监控，不会重启游戏服。
 3. 选 PushPlus 或使用 TLS 的 SMTP 邮件，也可以两者同时使用。`mcauto monitor test pushplus` / `mcauto monitor test smtp` 可分别测试；PushPlus 接受请求不代表消息已送达，请确认实际收到。`mcauto monitor status` 查看状态，`mcauto monitor stop` 停止监控。
 
-Windows Server 部署脚本可用 `-MonitorAction install -MonitorBinary <exe>` 显式安装；`-MonitorAction configure`、`-MonitorAction status`、`-MonitorAction test` 管理现有部署。该入口使用 `-DataDir` 指定的目录。监控不会随系统重启自动启动。
+Windows Server 部署脚本可用 `-MonitorAction install` 安装当前版本对应的 GitHub Release 资产；`-MonitorAction configure`、`-MonitorAction status`、`-MonitorAction test` 管理现有部署。该入口使用 `-DataDir` 指定的目录。监控不会随系统重启自动启动。
 
 TPS 需要本机 RCON 和可用的 `tps` 或 `spark tps`，无法采样时不会当成掉刻。默认每 10 秒采样一次，连续 3 次低于 15 TPS 才告警。通知凭据保存在数据目录的 `monitor/config.json`；请不要分享该文件。启用外部通知后，实例名和告警摘要会发送给所选渠道。远程配置请启用面板访问令牌并使用 HTTPS 或 SSH 隧道。
 
@@ -228,7 +228,8 @@ TPS 需要本机 RCON 和可用的 `tps` 或 `spark tps`，无法采样时不会
 
 网页或命令行向导可为每个实例分别设置九类告警的外部推送。默认开启意外退出、持续低 TPS、启动失败、启动超时、JVM 内存耗尽、存档写入失败和主存档读取异常；默认关闭鉴权及插件 / Mod 重复异常推送。关闭推送不影响检测，事件仍显示在「最近的监控事件」中。
 
-更新旧版监控组件时，先 `mcauto monitor stop`，再安装本次构建的独立程序并启动。已经运行的实例只从新日志开始监测；前台模式的 JVM 标准输出若只写到终端，监控只能读取其写入 `latest.log` 的内容。
+更新监控组件时，先 `mcauto monitor stop`，再运行 `mcauto monitor install`；程序会重新下载并校验当前 mcauto 版本的 Release 资产，然后再启动。
+监控二进制不再从本地源码构建或手动指定路径安装；发布资产由 Release 维护，当前版本缺少对应平台资产时必须先发布匹配资产。
 
 ## 自己会查验新版本
 

@@ -4262,7 +4262,7 @@ MONITOR_JS = r"""
     state.textContent = label;
     state.className = 'pill ' + kind;
     $('monitor-status-note').textContent = status?.installed === false
-      ? '监控是选装组件。请运行 mcauto monitor install <监控程序路径>，然后刷新状态。'
+      ? '监控是选装组件。请运行 mcauto monitor install 从 GitHub Release 安装，然后刷新状态。'
       : '监控独立运行，关闭面板不影响它。';
     $('monitor-refresh').disabled = busy;
     $('monitor-start').disabled = busy || !status?.installed || status.running || status.configured === false;

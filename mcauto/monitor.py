@@ -12,12 +12,47 @@ import sys
 import tempfile
 import threading
 import time
+import hashlib
+import platform
+import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
-
 from .config import Settings
 from .manager import pid_alive
+
+MONITOR_REPO = "woduofen-cloud/mcauto"
+MONITOR_VERSION = __import__("mcauto").__version__
+MONITOR_RELEASE_URL = f"https://api.github.com/repos/{MONITOR_REPO}/releases/tags/v{MONITOR_VERSION}"
+
+def monitor_asset_name() -> str:
+    machine = platform.machine().lower()
+    if os.name == "nt" and machine in ("amd64", "x86_64", "x64"):
+        return f"mcauto-monitor-v{MONITOR_VERSION}-windows-x64.exe"
+    if sys.platform == "linux" and machine in ("x86_64", "amd64"):
+        return f"mcauto-monitor-v{MONITOR_VERSION}-linux-x86_64"
+    if sys.platform == "linux" and machine in ("aarch64", "arm64"):
+        return f"mcauto-monitor-v{MONITOR_VERSION}-linux-arm64"
+    raise RuntimeError("当前平台不在监控程序发布范围内（支持 Windows x64、Linux x86_64、Linux ARM64）")
+
+def _release_json() -> dict[str, Any]:
+    request = urllib.request.Request(MONITOR_RELEASE_URL, headers={"Accept": "application/vnd.github+json", "User-Agent": "mcauto"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = json.loads(response.read(1 << 20).decode("utf-8"))
+    if not isinstance(data, dict): raise ValueError("GitHub 返回格式无效")
+    return data
+
+def _download_asset(url: str, target: Path, digest: str, size: int) -> None:
+    if size <= 0: raise ValueError("监控程序缺少有效大小校验")
+    request = urllib.request.Request(url, headers={"User-Agent": "mcauto"})
+    hasher = hashlib.sha256(); total = 0
+    with urllib.request.urlopen(request, timeout=180) as response, target.open("wb") as handle:
+        while chunk := response.read(1 << 20):
+            total += len(chunk)
+            if total > 512 * 1024 * 1024: raise ValueError("监控程序下载文件过大")
+            hasher.update(chunk); handle.write(chunk)
+    if total != size: raise ValueError("监控程序下载大小校验失败")
+    if hasher.hexdigest().lower() != digest.lower(): raise ValueError("监控程序 SHA-256 校验失败")
+
 
 DEFAULTS = {
     "interval_seconds": 10, "tps_threshold": 15, "low_samples": 3,
@@ -247,7 +282,43 @@ class Monitor:
 
     def _require_binary(self) -> None:
         if not self.binary.is_file():
-            raise RuntimeError("未安装选装组件。请先运行 mcauto monitor install <监控程序路径>")
+            raise RuntimeError("未安装选装组件。请先运行 mcauto monitor install 从当前 Release 安装")
+
+    def install_release(self) -> dict[str, Any]:
+        name = monitor_asset_name()
+        try:
+            release = _release_json()
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"读取 GitHub 监控发布信息失败：{exc}") from exc
+        asset = next((item for item in release.get("assets", []) if item.get("name") == name), None)
+        digest = str(asset.get("digest") or "") if asset else ""
+        size = int(asset.get("size") or 0) if asset else 0
+        if not asset or not digest.startswith("sha256:") or size <= 0 or not asset.get("browser_download_url"):
+            raise RuntimeError(f"当前版本的 GitHub Release 缺少已校验监控资产：{name}")
+        _private_directory(self.directory)
+        fd, tmp_name = tempfile.mkstemp(dir=self.directory, prefix=".monitor-download-")
+        os.close(fd)
+        tmp = Path(tmp_name)
+        try:
+            _download_asset(str(asset["browser_download_url"]), tmp, digest[7:], size)
+            self._install_file(tmp)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return {"version": release.get("tag_name"), "asset": name, "digest": digest}
+
+    def _install_file(self, source: Path) -> None:
+        with self._locked():
+            if self._running()[0]:
+                raise RuntimeError("监控正在运行，停止后再更新组件")
+            self.binary.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=self.binary.parent, prefix=".monitor-")
+            os.close(fd)
+            try:
+                shutil.copyfile(source, tmp)
+                os.chmod(tmp, 0o755)
+                os.replace(tmp, self.binary)
+            finally:
+                Path(tmp).unlink(missing_ok=True)
 
     def install(self, binary: Path) -> None:
         src = binary.expanduser().resolve(strict=True)

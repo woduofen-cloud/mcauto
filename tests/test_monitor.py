@@ -29,6 +29,24 @@ class MonitorConfigTests(unittest.TestCase):
                 self.monitor.save({"low_samples": -1})
         self.assertEqual(self.monitor.config_path.read_bytes(), data)
 
+    def test_install_release_requires_matching_sha256_asset(self):
+        self.monitor.directory.mkdir(mode=0o700)
+        with patch("mcauto.monitor.monitor_asset_name", return_value="mcauto-monitor-1.22.9-windows-x64.exe"), \
+             patch("mcauto.monitor._release_json", return_value={"tag_name": "v1.22.9", "assets": [{"name": "mcauto-monitor-1.22.9-windows-x64.exe", "browser_download_url": "https://example.invalid/monitor.exe", "size": 3}]}):
+            with self.assertRaisesRegex(RuntimeError, "缺少已校验监控资产"):
+                self.monitor.install_release()
+
+    def test_install_release_verifies_digest_before_installing(self):
+        asset = {"name": "mcauto-monitor-1.22.9-windows-x64.exe", "browser_download_url": "https://example.invalid/monitor.exe", "size": 3, "digest": "sha256:abc"}
+        with patch("mcauto.monitor.monitor_asset_name", return_value=asset["name"]), \
+             patch("mcauto.monitor._release_json", return_value={"tag_name": "v1.22.9", "assets": [asset]}), \
+             patch("mcauto.monitor._download_asset") as download, \
+             patch.object(self.monitor, "_install_file") as install:
+            result = self.monitor.install_release()
+        download.assert_called_once()
+        install.assert_called_once()
+        self.assertEqual(result["digest"], asset["digest"])
+
     def test_config_save_stops_then_replaces_then_starts_and_redacts(self):
         self.monitor.directory.mkdir(mode=0o700)
         _atomic(self.monitor.config_path, json.dumps(self.cfg).encode())
@@ -46,6 +64,7 @@ class MonitorConfigTests(unittest.TestCase):
             self.assertEqual(value["pushplus"]["token"], self.cfg["pushplus"]["token"])
             order.append("start")
 
+
         with patch.object(self.monitor, "_invoke", return_value={"ok": True}), \
              patch.object(self.monitor, "_running", side_effect=[(control, {}), (None, {})]), \
              patch.object(self.monitor, "_stop", side_effect=stop), \
@@ -55,6 +74,13 @@ class MonitorConfigTests(unittest.TestCase):
         self.assertTrue(result["config"]["pushplus"]["token_set"])
         self.assertFalse(result["config"]["smtp"]["password_set"])
         self.assertNotIn("private-token", json.dumps(result))
+
+    def test_install_release_rejects_missing_size_metadata(self):
+        self.monitor.directory.mkdir(mode=0o700)
+        with patch("mcauto.monitor.monitor_asset_name", return_value="mcauto-monitor-v1.22.9-windows-x64.exe"), \
+             patch("mcauto.monitor._release_json", return_value={"assets": [{"name": "mcauto-monitor-v1.22.9-windows-x64.exe", "digest": "sha256:abc", "browser_download_url": "https://example.invalid/monitor.exe"}]}):
+            with self.assertRaisesRegex(RuntimeError, "缺少已校验监控资产"):
+                self.monitor.install_release()
 
     def test_failed_new_start_restores_previous_configuration(self):
         self.monitor.directory.mkdir(mode=0o700)
