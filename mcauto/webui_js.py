@@ -4108,7 +4108,7 @@ MONITOR_HTML = r"""
   <header class="h2row" style="flex-wrap:wrap">
     <div>
       <h1 style="margin:0;font-size:22px">实例监控</h1>
-      <span class="muted">巡检 TPS，推送持续低 TPS 和异常退出告警。</span>
+      <span class="muted">监控服务端的启动、运行、存档与插件异常。</span>
     </div>
     <a class="btn" href="/">返回控制台</a>
   </header>
@@ -4123,6 +4123,10 @@ MONITOR_HTML = r"""
       </div>
       <p class="muted" id="monitor-status-note" style="margin-bottom:0">监控独立运行，关闭面板不影响它。</p>
     </section>
+    <section class="card" aria-labelledby="monitor-incidents-title">
+      <h3 id="monitor-incidents-title">最近的插件 / Mod 异常</h3>
+      <ul id="monitor-incidents"></ul>
+    </section>
     <form id="monitor-form" class="card" autocomplete="off">
       <h3>配置向导</h3>
       <fieldset id="monitor-editor" style="border:0;padding:0;margin:0;min-width:0" disabled>
@@ -4135,7 +4139,12 @@ MONITOR_HTML = r"""
               <input id="tps_threshold" type="number" max="20" step="any" required></div>
             <div class="field"><label for="low_samples">连续低 TPS 次数</label>
               <input id="low_samples" type="number" min="1" max="30" required></div>
+            <div class="field"><label for="startup_timeout_seconds">启动超时（秒）</label>
+              <input id="startup_timeout_seconds" type="number" min="60" max="7200" required></div>
+            <label><input id="auth_alerts" type="checkbox"> 推送 Mojang 鉴权持续不可用</label>
           </div>
+          <p class="muted">插件 / Mod 异常默认只在此页显示。勾选实例后，同一组件、同类错误在 5 分钟内至少出现 3 次且持续至少 30 秒才推送。</p>
+          <div id="monitor-plugin-instances"></div>
         </fieldset>
         <fieldset id="monitor-pushplus" style="min-width:0">
           <legend>2. PushPlus（可选）</legend>
@@ -4201,7 +4210,7 @@ MONITOR_JS = r"""
   const $ = (id) => document.getElementById(id);
   const channels = ['pushplus', 'smtp'];
   const secretKeys = { pushplus: 'token', smtp: 'password' };
-  const ruleIds = ['interval_seconds', 'tps_threshold', 'low_samples'];
+  const ruleIds = ['interval_seconds', 'tps_threshold', 'low_samples', 'startup_timeout_seconds'];
   const smtpKeys = ['host', 'port', 'mode', 'username', 'sender', 'recipient'];
   let status = null;
   let initialized = false;
@@ -4260,6 +4269,19 @@ MONITOR_JS = r"""
     $('monitor-start').disabled = busy || !status?.installed || status.running || status.configured === false;
     $('monitor-stop').disabled = busy || !status?.running;
     $('monitor-editor').disabled = busy || !initialized || !status?.installed;
+    const list = $('monitor-incidents');
+    const rows = status?.plugin_incidents || [];
+    const items = rows.map(({instance, component, reason, count, at}) => {
+      const item = document.createElement('li');
+      item.textContent = `${instance} · ${component} · ${reason} · ${count} 次 · ${new Date(at).toLocaleString()}`;
+      return item;
+    });
+    if (!items.length) {
+      const item = document.createElement('li');
+      item.textContent = status?.running ? '本次监控尚未记录这类异常。' : '启动监控后显示本次运行记录。';
+      items.push(item);
+    }
+    list.replaceChildren(...items);
   }
 
   function setValue(id, value) {
@@ -4272,6 +4294,20 @@ MONITOR_JS = r"""
     syncing = true;
     const cfg = config || {};
     ruleIds.forEach((key) => setValue(key, cfg[key]));
+    $('auth_alerts').checked = cfg.auth_alerts === true;
+    const optedIn = new Set(cfg.repeated_plugin_alerts || []);
+    const names = new Set([...(status.instances || []), ...optedIn]);
+    const fields = Array.from(names, (name) => {
+      const label = document.createElement('label');
+      label.style.display = 'block';
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.value = name;
+      check.checked = optedIn.has(name);
+      label.append(check, ' ' + name);
+      return label;
+    });
+    $('monitor-plugin-instances').replaceChildren(...(fields.length ? fields : ['暂无实例']));
     const push = cfg.pushplus || {};
     setValue('pushplus-topic', push.topic || '');
     $('pushplus-secret-state').textContent = push.token_set ? '已保存 Token（不会显示）' : '未设置 Token';
@@ -4282,6 +4318,7 @@ MONITOR_JS = r"""
       setValue('interval_seconds', cfg.interval_seconds ?? 10);
       setValue('tps_threshold', cfg.tps_threshold ?? 15);
       setValue('low_samples', cfg.low_samples ?? 3);
+      setValue('startup_timeout_seconds', cfg.startup_timeout_seconds ?? 900);
       setValue('smtp-port', smtp.port ?? 465);
       setValue('smtp-mode', smtp.mode || 'tls');
       initialized = true;
@@ -4307,6 +4344,8 @@ MONITOR_JS = r"""
       const input = $(key);
       cfg[key] = key === 'tps_threshold' ? Number(input.value) : Number.parseInt(input.value, 10);
     });
+    cfg.auth_alerts = $('auth_alerts').checked;
+    cfg.repeated_plugin_alerts = Array.from($('monitor-plugin-instances').querySelectorAll('input:checked'), el => el.value);
     cfg.pushplus = { topic: $('pushplus-topic').value.trim() };
     cfg.smtp = {};
     smtpKeys.forEach((key) => {
@@ -4402,6 +4441,18 @@ MONITOR_JS = r"""
   channels.forEach(updateSecretField);
   paintStatus();
   refresh();
+  // Refresh the event feed without disabling the editor during background requests.
+  setInterval(async () => {
+    if (document.hidden || busy) return;
+    const previous = status;
+    try {
+      const current = await request();
+      if (busy || previous !== status) return;
+      status = current;
+      if (!initialized) fillForm(status.config);
+      paintStatus();
+    } catch (_) { /* Manual refresh exposes errors. */ }
+  }, 10000);
 })();
 """
 

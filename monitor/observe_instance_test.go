@@ -26,6 +26,8 @@ func TestShutdownEvidence(t *testing.T) {
 		{"current console", current + clean, "", false, true},
 		{"foreground latest", current, clean, false, true},
 		{"prior clean stop", previous + clean + current, "", false, false},
+		{"only prior launch in tail", previous + clean, "", false, false},
+		{"no launch evidence", clean, "", false, false},
 		{"stale latest", current, clean, true, false},
 		{"cleanup after crash", current + fatal + clean, "", false, false},
 		{"subsequent invocation", later + clean, clean, false, false},

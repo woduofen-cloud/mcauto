@@ -21,6 +21,7 @@ from .manager import pid_alive
 
 DEFAULTS = {
     "interval_seconds": 10, "tps_threshold": 15, "low_samples": 3,
+    "startup_timeout_seconds": 900, "auth_alerts": False, "repeated_plugin_alerts": [],
     "pushplus": {"token": "", "topic": ""},
     "smtp": {"host": "", "port": 465, "mode": "tls", "username": "", "password": "",
              "sender": "", "recipient": ""},
@@ -196,7 +197,18 @@ class Monitor:
         # Only expose explicitly public status fields, never control data.
         return {"installed": self.binary.is_file(), "running": control is not None,
                 "pid": status.get("pid"), "configured": self.config_path.is_file(),
+                "plugin_incidents": status.get("plugin_incidents", []),
+                "instances": self.instances(),
                 "config": _public(self._config())}
+
+    def instances(self) -> list[str]:
+        root = self.home / "servers"
+        if not root.is_dir():
+            return []
+        return sorted(p.name for p in root.iterdir() if p.is_dir() and not p.is_symlink()
+                      and (p / "mcauto.json").is_file() and 0 < len(p.name) <= 64
+                      and p.name[0] not in ".-" and p.name.isascii()
+                      and all(c.isalnum() or c in "._-" for c in p.name))
 
     def _require_binary(self) -> None:
         if not self.binary.is_file():

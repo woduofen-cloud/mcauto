@@ -28,6 +28,17 @@ func TestReadConfigDefaultsAndStrictSchema(t *testing.T) {
 	}
 }
 
+func TestAlertSettingsRejectInvalidInputs(t *testing.T) {
+	for _, extra := range []string{
+		`"startup_timeout_seconds":59`, `"auth_alerts":"true"`,
+		`"repeated_plugin_alerts":["../test"]`, `"repeated_plugin_alerts":["test","test"]`,
+	} {
+		if _, err := readConfig(strings.NewReader(`{"pushplus":{"token":"fixture"},` + extra + `}`)); err == nil {
+			t.Errorf("accepted invalid setting: %s", extra)
+		}
+	}
+}
+
 func TestPushPlusRequestAndAcceptedResponse(t *testing.T) {
 	var got http.Request
 	var body string

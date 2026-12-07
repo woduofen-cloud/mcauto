@@ -78,10 +78,14 @@ class MonitorConfigTests(unittest.TestCase):
                               env=env, capture_output=True, timeout=10, check=True)
         started = json.loads(proc.stdout)
         self.assertEqual(monitor.status()["pid"], started["pid"])
-        updated = monitor.save({"interval_seconds": 20})
+        updated = monitor.save({"interval_seconds": 20, "startup_timeout_seconds": 120,
+                                "auth_alerts": True, "repeated_plugin_alerts": ["example"]})
         self.assertTrue(updated["running"])
         self.assertNotEqual(updated["pid"], started["pid"])
         self.assertEqual(updated["config"]["interval_seconds"], 20)
+        self.assertEqual(updated["config"]["startup_timeout_seconds"], 120)
+        self.assertTrue(updated["config"]["auth_alerts"])
+        self.assertEqual(updated["config"]["repeated_plugin_alerts"], ["example"])
         monitor.stop()
         self.assertFalse(monitor.status()["running"])
 
@@ -97,9 +101,15 @@ class MonitorWebTests(unittest.TestCase):
             monitor = Monitor(settings)
             monitor.directory.mkdir(mode=0o700)
             _atomic(monitor.config_path, b'{"pushplus":{"token":"test-secret"}}')
+            example = settings.servers_dir / "example"
+            example.mkdir(parents=True)
+            (example / "mcauto.json").write_text("{}", encoding="utf-8")
             with TestClient(create_app(settings), headers={"x-mcauto-token": "test-auth"}) as client:
                 self.assertEqual(client.post("/api/monitor/config", json={}).status_code, 403)
                 result = client.get("/api/monitor")
                 self.assertEqual(result.status_code, 200)
                 self.assertTrue(result.json()["config"]["pushplus"]["token_set"])
+                self.assertEqual(result.json()["instances"], ["example"])
+                self.assertFalse(result.json()["config"]["auth_alerts"])
+                self.assertEqual(result.json()["config"]["repeated_plugin_alerts"], [])
                 self.assertNotIn("test-secret", result.text)

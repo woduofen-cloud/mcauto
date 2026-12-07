@@ -552,7 +552,10 @@ class Instance:
         env.pop("JAVA_TOOL_OPTIONS", None)
 
         log_handle = self.console_log.open("ab")
-        log_handle.write(f"\n===== {_now()} mcauto 启动 =====\n".encode("utf-8"))
+        # Mark the launch and which stream contains the JVM output for the independent monitor.
+        stamp = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        mode = " foreground" if foreground else ""
+        log_handle.write(f"\n===== {stamp} mcauto 启动{mode} =====\n".encode("utf-8"))
         log_handle.flush()        # 记下启动前已有的字节数：wait_ready 只认这之后新写的日志，
         # 否则上一次运行残留的 "Done (…)" 会立刻命中，假启动成功、接着 RCON 连不上。
         start_offset = log_handle.tell()
@@ -569,15 +572,21 @@ class Instance:
             else:
                 kwargs["start_new_session"] = True
 
-        proc = subprocess.Popen(
-            argv,
-            cwd=str(self.path),
-            stdin=subprocess.PIPE if foreground else subprocess.DEVNULL,
-            stdout=stdout_target,
-            stderr=subprocess.STDOUT if foreground else stdout_target,
-            env=env,
-            **kwargs,
-        )
+        try:
+            proc = subprocess.Popen(
+                argv,
+                cwd=str(self.path),
+                stdin=subprocess.PIPE if foreground else subprocess.DEVNULL,
+                stdout=stdout_target,
+                stderr=subprocess.STDOUT if foreground else stdout_target,
+                env=env,
+                **kwargs,
+            )
+        except OSError:
+            log_handle.write(b"===== mcauto JVM launch failed =====\n")
+            raise
+        finally:
+            log_handle.close()
         self.pid_path.write_text(str(proc.pid), encoding="utf-8")
 
         if watch and not foreground:
@@ -734,6 +743,12 @@ class Instance:
         if pid is None:
             self.pid_path.unlink(missing_ok=True)
             return True
+        # The next launch removes the stop file; preserve the stop request in the log.
+        try:
+            with self.console_log.open("ab") as handle:
+                handle.write(b"\n===== mcauto JVM stop requested =====\n")
+        except OSError:
+            pass
 
         if echo:
             print(f"  正在停止 {self.meta.name} (pid {pid}) …")

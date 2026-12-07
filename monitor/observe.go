@@ -77,10 +77,34 @@ type observer struct {
 	home   string
 	cfg    config
 	logger *log.Logger
+	history *incidents
 }
 
 func (o observer) run(ctx context.Context) {
 	states := make(map[string]instanceState)
+	watches := make(map[string]*logWatch)
+	baseline := true
+	queue := make(chan delivery, 128)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case msg := <-queue:
+				o.deliver(ctx, msg.name, msg.title, msg.body)
+			}
+		}
+	}()
+	defer func() { <-done }()
+	enqueue := func(msg delivery) {
+		select {
+		case queue <- msg:
+		default:
+			o.logger.Print("通知积压，已跳过一条告警")
+		}
+	}
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -88,7 +112,9 @@ func (o observer) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			o.scan(ctx, states)
+			if o.scan(ctx, states, watches, baseline, enqueue) {
+				baseline = false
+			}
 			timer.Reset(time.Duration(o.cfg.IntervalSeconds) * time.Second)
 		}
 	}
@@ -115,21 +141,22 @@ func loadInstance(path string) (instanceMeta, bool) {
 	return *meta, true
 }
 
-func (o observer) scan(ctx context.Context, states map[string]instanceState) {
+func (o observer) scan(ctx context.Context, states map[string]instanceState, watches map[string]*logWatch, baseline bool, enqueue func(delivery)) bool {
 	root := filepath.Join(o.home, "servers")
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			o.logger.Print("无法扫描服务端目录")
-			return
+			return false
 		}
 		clear(states)
-		return
+		clear(watches)
+		return true
 	}
 	seen := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		name := entry.Name()
 		if !entry.IsDir() || !instanceName.MatchString(name) {
@@ -149,16 +176,25 @@ func (o observer) scan(ctx context.Context, states map[string]instanceState) {
 		}
 		obs := inspectInstance(ctx, dir, meta, state)
 		if ctx.Err() != nil {
-			return
+			return false
 		}
+		watch := watches[name]
+		if watch == nil {
+			watch = &logWatch{}
+			watches[name] = watch
+		}
+		obs.stopping = obs.stopping || (state.stopping && (obs.run.pid == 0 || obs.run == state.run))
+		merged := watch.scan(dir, name, obs, baseline, time.Now(), o.cfg, o.history, func(alert logAlert) {
+			enqueue(delivery{name, "Minecraft · " + string(alert.kind), alert.detail})
+		})
 		evt := state.update(obs, o.cfg.TPSThreshold, o.cfg.LowSamples)
 		if state.wasRunning {
 			states[name] = state
 		} else {
 			delete(states, name)
 		}
-		if evt != noEvent {
-			o.alert(ctx, name, evt, obs.tps)
+		if evt != noEvent && !(evt == unexpectedExit && merged) {
+			enqueue(o.alert(name, evt, obs.tps))
 		}
 	}
 	for name := range states {
@@ -166,6 +202,12 @@ func (o observer) scan(ctx context.Context, states map[string]instanceState) {
 			delete(states, name)
 		}
 	}
+	for name := range watches {
+		if !seen[name] {
+			delete(watches, name)
+		}
+	}
+	return true
 }
 
 // Some users name instances after server addresses. Do not forward the name
@@ -177,11 +219,19 @@ func (o observer) alert(ctx context.Context, name string, evt event, tps float64
 		name = "（地址已隐藏）"
 	}
 	title := "Minecraft 服务端意外退出"
-	body := fmt.Sprintf("实例 %s 的服务端进程意外退出，请在面板查看。", name)
+	body := "服务端进程意外退出，请在面板查看。"
 	if evt == lowTPS {
 		title = "Minecraft 服务端 TPS 持续偏低"
-		body = fmt.Sprintf("实例 %s 的 TPS 连续 %d 次低于 %g，最近一次为 %g。", name, o.cfg.LowSamples, o.cfg.TPSThreshold, tps)
+		body = fmt.Sprintf("TPS 连续 %d 次低于 %g，最近一次为 %g。", o.cfg.LowSamples, o.cfg.TPSThreshold, tps)
 	}
+	return delivery{name, title, body}
+}
+
+func (o observer) deliver(ctx context.Context, name, title, body string) {
+	if addressInName.MatchString(name) {
+		name = "（地址已隐藏）"
+	}
+	body = fmt.Sprintf("实例：%s\n时间：%s\n%s", name, time.Now().Format(time.RFC3339), body)
 	for _, channel := range [...]struct {
 		name    string
 		enabled bool

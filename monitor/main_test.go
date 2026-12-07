@@ -61,7 +61,7 @@ func TestControlHandler(t *testing.T) {
 		r := httptest.NewRequest(tc.method, tc.path, nil)
 		r.Header.Set("Authorization", tc.auth)
 		w := httptest.NewRecorder()
-		controlHandler(controlInfo{PID: 42, Token: "secret"}, cancel).ServeHTTP(w, r)
+		controlHandler(controlInfo{PID: 42, Token: "secret"}, cancel, &incidents{}).ServeHTTP(w, r)
 		if w.Code != tc.code || strings.Contains(w.Body.String(), "secret") {
 			t.Fatalf("%s %s: unexpected response %d", tc.method, tc.path, w.Code)
 		}

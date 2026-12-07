@@ -99,7 +99,7 @@ type controlInfo struct {
 	PID   int    `json:"pid"`
 }
 
-func controlHandler(info controlInfo, stop context.CancelFunc) http.Handler {
+func controlHandler(info controlInfo, stop context.CancelFunc, history *incidents) http.Handler {
 	authorization := []byte("Bearer " + info.Token)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), authorization) != 1 {
@@ -200,6 +200,7 @@ func run(parent context.Context, home string, logger *log.Logger) (err error) {
 
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	history := &incidents{}
 	server := &http.Server{
 		Handler:           controlHandler(info, cancel),
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 3 * time.Second,
@@ -209,7 +210,7 @@ func run(parent context.Context, home string, logger *log.Logger) (err error) {
 	serverDone := make(chan error, 1)
 	go func() { serverDone <- server.Serve(listener) }()
 	observerDone := make(chan struct{})
-	observer := observer{home: home, cfg: cfg, logger: logger}
+	observer := observer{home: home, cfg: cfg, logger: logger, history: history}
 	go func() {
 		defer close(observerDone)
 		observer.run(ctx)

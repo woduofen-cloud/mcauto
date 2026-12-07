@@ -62,7 +62,7 @@ func readConfig(r io.Reader) (config, error) {
 	if !utf8.Valid(data) {
 		return config{}, errors.New("监控配置必须为 UTF-8")
 	}
-	cfg := config{IntervalSeconds: 10, TPSThreshold: 15, LowSamples: 3}
+	cfg := config{IntervalSeconds: 10, TPSThreshold: 15, LowSamples: 3, StartupTimeoutSeconds: 900}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
 	if err := readConfigObject(d, "", map[string]any{
@@ -96,6 +96,9 @@ func readConfig(r io.Reader) (config, error) {
 	}
 	if cfg.LowSamples < 1 || cfg.LowSamples > 30 {
 		return config{}, errors.New("连续低 TPS 次数必须为 1–30")
+	}
+	if cfg.StartupTimeoutSeconds < 60 || cfg.StartupTimeoutSeconds > 7200 {
+		return config{}, errors.New("启动超时必须为 60–7200 秒")
 	}
 	if cfg.PushPlus.Token == "" && cfg.SMTP.Host == "" {
 		return config{}, errors.New("至少启用 PushPlus 或 SMTP 中的一种通知方式")

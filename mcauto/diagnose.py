@@ -170,7 +170,7 @@ def _logs_text(inst: manager.Instance, limit: int = 400) -> str:
             continue
         if "mcauto-console" in name:
             # 启动分隔行长这样：===== 2026-11-30T05:00:00 mcauto 启动 =====
-            marks = [m.start() for m in re.finditer(r"=====[^\n]*mcauto 启动 =====", text)]
+            marks = [m.start() for m in re.finditer(r"=====[^\n]*mcauto 启动(?: foreground)? =====", text)]
             if marks:
                 text = text[marks[-1]:]
         parts.append(text)

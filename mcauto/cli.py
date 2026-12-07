@@ -693,20 +693,28 @@ def cmd_monitor(args, settings: Settings) -> int:
         def value(label, current):
             return input(f"{label} [{current}]：").strip() or current
 
+        def yes_no(label, enabled):
+            answer = value(f"{label} (y/n)", "y" if enabled else "n").lower()
+            if answer not in ("y", "n"):
+                raise ValueError("请输入 y 或 n")
+            return answer == "y"
+
         changes = {
             "interval_seconds": int(value("采样间隔（秒）", cfg["interval_seconds"])),
             "tps_threshold": float(value("TPS 告警阈值", cfg["tps_threshold"])),
             "low_samples": int(value("连续低 TPS 次数", cfg["low_samples"])),
+            "startup_timeout_seconds": int(value("启动超时（秒）", cfg["startup_timeout_seconds"])),
+            "auth_alerts": yes_no("推送 Mojang 鉴权持续不可用", cfg["auth_alerts"]),
+            "repeated_plugin_alerts": [name for name in monitor.instances() if yes_no(
+                f"推送 {name} 的重复插件 / Mod 异常", name in cfg["repeated_plugin_alerts"])],
         }
         for channel, label, key, enabled in (
             ("pushplus", "PushPlus", "token", cfg["pushplus"]["token_set"]),
             ("smtp", "SMTP 邮件", "password", bool(cfg["smtp"]["host"])),
         ):
-            answer = value(f"启用 {label} (y/n)", "y" if enabled else "n").lower()
-            if answer not in ("y", "n"):
-                raise ValueError("请输入 y 或 n")
+            enabled = yes_no(f"启用 {label}", enabled)
             prev = cfg[channel]
-            if answer == "n":
+            if not enabled:
                 changes[channel] = {key: "", **({"host": ""} if channel == "smtp" else {})}
                 continue
             fields = {"topic": "群组编号（可选；输入 - 清除）"} if channel == "pushplus" else {
