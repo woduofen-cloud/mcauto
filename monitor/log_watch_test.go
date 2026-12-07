@@ -133,9 +133,6 @@ func TestOptionalAlertsAreGroupedAndScoped(t *testing.T) {
 	if len(got) != 3 || got[0].kind != pluginError || got[1].kind != pluginError || got[2].kind != authUnavailable {
 		t.Fatalf("unexpected detections: %v", got)
 	}
-	if len(got) != 3 || got[2].kind != authUnavailable {
-		t.Fatalf("unexpected auth detection: %v", got)
-	}
 }
 
 func TestLogCursorPartialAndRotation(t *testing.T) {

@@ -32,10 +32,26 @@ func TestAlertSettingsRejectInvalidInputs(t *testing.T) {
 	for _, extra := range []string{
 		`"startup_timeout_seconds":59`, `"auth_alerts":"true"`,
 		`"repeated_plugin_alerts":["../test"]`, `"repeated_plugin_alerts":["test","test"]`,
+		`"alert_settings":{"test":{"crash":true,"crash":false}}`,
+		`"alert_settings":{"test":{},"test":{}}`, `"alert_settings":{"test":{"tps":false}}`,
+		`"alert_settings":{"test":{"crash":null}}`,
 	} {
 		if _, err := readConfig(strings.NewReader(`{"pushplus":{"token":"fixture"},` + extra + `}`)); err == nil {
 			t.Errorf("accepted invalid setting: %s", extra)
 		}
+	}
+}
+
+func TestPerInstanceAlertOverrides(t *testing.T) {
+	cfg, err := readConfig(strings.NewReader(`{"pushplus":{"token":"fixture"},"auth_alerts":true,"repeated_plugin_alerts":["alpha"],"alert_settings":{"alpha":{"crash":false,"auth":false},"beta":{"plugin":true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.enabled("alpha", alertCrash) || !cfg.enabled("beta", alertCrash) || !cfg.enabled("alpha", alertOOM) {
+		t.Fatal("per-instance settings changed other alerts")
+	}
+	if cfg.enabled("alpha", alertAuth) || !cfg.enabled("beta", alertAuth) || !cfg.enabled("alpha", alertPlugin) || !cfg.enabled("beta", alertPlugin) || cfg.enabled("new", alertPlugin) {
+		t.Fatal("legacy settings and per-instance overrides have incorrect precedence")
 	}
 }
 

@@ -4124,7 +4124,7 @@ MONITOR_HTML = r"""
       <p class="muted" id="monitor-status-note" style="margin-bottom:0">监控独立运行，关闭面板不影响它。</p>
     </section>
     <section class="card" aria-labelledby="monitor-incidents-title">
-      <h3 id="monitor-incidents-title">最近的插件 / Mod 异常</h3>
+      <h3 id="monitor-incidents-title">最近的监控事件</h3>
       <ul id="monitor-incidents"></ul>
     </section>
     <form id="monitor-form" class="card" autocomplete="off">
@@ -4141,8 +4141,9 @@ MONITOR_HTML = r"""
               <input id="low_samples" type="number" min="1" max="30" required></div>
             <div class="field"><label for="startup_timeout_seconds">启动超时（秒）</label>
               <input id="startup_timeout_seconds" type="number" min="60" max="7200" required></div>
-            <p class="muted">每个实例单独控制 9 类告警。关闭只停止外部通知，页面仍记录。</p>
-            <div id="monitor-alert-settings"></div>
+          </div>
+          <p class="muted">每个实例单独控制 9 类告警。关闭只停止外部通知，页面仍记录。</p>
+          <div id="monitor-alert-settings"></div>
         </fieldset>
         <fieldset id="monitor-pushplus" style="min-width:0">
           <legend>2. PushPlus（可选）</legend>
@@ -4209,7 +4210,6 @@ MONITOR_JS = r"""
   const channels = ['pushplus', 'smtp'];
   const secretKeys = { pushplus: 'token', smtp: 'password' };
   const ruleIds = ['interval_seconds', 'tps_threshold', 'low_samples', 'startup_timeout_seconds'];
-  const alertKeys = ['crash', 'low_tps', 'start_failed', 'start_timeout', 'oom', 'save_failed', 'world_corrupt', 'auth', 'plugin'];
   const smtpKeys = ['host', 'port', 'mode', 'username', 'sender', 'recipient'];
   let status = null;
   let initialized = false;
@@ -4277,7 +4277,7 @@ MONITOR_JS = r"""
     });
     if (!items.length) {
       const item = document.createElement('li');
-      item.textContent = status?.running ? '本次监控尚未记录这类异常。' : '启动监控后显示本次运行记录。';
+      item.textContent = status?.running ? '本次监控尚未记录事件。' : '启动监控后显示本次运行记录。';
       items.push(item);
     }
     list.replaceChildren(...items);
@@ -4294,15 +4294,29 @@ MONITOR_JS = r"""
     const cfg = config || {};
     ruleIds.forEach((key) => setValue(key, cfg[key]));
     const settings = status.alert_settings || {};
-    const instances = new Set([...(status.instances || []), ...Object.keys(settings)]);
-    const labels = {crash:'意外退出', low_tps:'持续低 TPS', start_failed:'启动失败', start_timeout:'启动超时', oom:'JVM 内存耗尽', save_failed:'存档写入失败', world_corrupt:'主存档损坏', auth:'Mojang 鉴权不可用', plugin:'插件 / Mod 重复异常'};
-    const box = $('monitor-alert-settings');
-    box.replaceChildren(...Array.from(instances).map(name => {
-      const section = document.createElement('fieldset'); section.dataset.instance = name;
-      const legend = document.createElement('legend'); legend.textContent = name; section.append(legend);
-      alertKeys.forEach(kind => { const label = document.createElement('label'); label.style.display = 'block'; const check = document.createElement('input'); check.type = 'checkbox'; check.dataset.alert = kind; check.checked = settings[name]?.[kind] !== false && (settings[name]?.[kind] === true || !['auth','plugin'].includes(kind)); label.append(check, ' ' + labels[kind]); section.append(label); });
+    const saved = cfg.alert_settings || {};
+    const labels = status.alert_labels || {};
+    const sections = (status.instances || []).map(name => {
+      const section = document.createElement('fieldset');
+      section.dataset.instance = name;
+      const legend = document.createElement('legend');
+      legend.textContent = name;
+      section.append(legend);
+      for (const [kind, title] of Object.entries(labels)) {
+        const label = document.createElement('label');
+        label.style.display = 'block';
+        const check = document.createElement('input');
+        check.type = 'checkbox';
+        check.dataset.alert = kind;
+        check.checked = settings[name]?.[kind] === true;
+        check.defaultChecked = check.checked;
+        check.dataset.overridden = String(Object.hasOwn(saved[name] || {}, kind));
+        label.append(check, ' ' + title);
+        section.append(label);
+      }
       return section;
-    }));
+    });
+    $('monitor-alert-settings').replaceChildren(...(sections.length ? sections : ['暂无实例']));
     const push = cfg.pushplus || {};
     setValue('pushplus-topic', push.topic || '');
     $('pushplus-secret-state').textContent = push.token_set ? '已保存 Token（不会显示）' : '未设置 Token';
@@ -4339,10 +4353,18 @@ MONITOR_JS = r"""
       const input = $(key);
       cfg[key] = key === 'tps_threshold' ? Number(input.value) : Number.parseInt(input.value, 10);
     });
-    cfg.alert_settings = {};
+    cfg.alert_settings = { ...status.config.alert_settings };
     $('monitor-alert-settings').querySelectorAll('fieldset[data-instance]').forEach(section => {
-      cfg.alert_settings[section.dataset.instance] = {};
-      section.querySelectorAll('input[data-alert]').forEach(check => { cfg.alert_settings[section.dataset.instance][check.dataset.alert] = check.checked; });
+      const name = section.dataset.instance;
+      const overrides = Object.create(null);
+      section.querySelectorAll('input[data-alert]').forEach(check => {
+        if (check.checked !== check.defaultChecked || check.dataset.overridden === 'true') {
+          overrides[check.dataset.alert] = check.checked;
+        }
+      });
+      if (Object.keys(overrides).length) {
+        Object.defineProperty(cfg.alert_settings, name, { value: overrides, enumerable: true });
+      }
     });
     cfg.pushplus = { topic: $('pushplus-topic').value.trim() };
     cfg.smtp = {};

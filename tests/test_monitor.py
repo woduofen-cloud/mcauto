@@ -94,6 +94,26 @@ class MonitorConfigTests(unittest.TestCase):
         monitor.stop()
         self.assertFalse(monitor.status()["running"])
 
+    def test_status_preserves_legacy_preferences_and_instance_overrides(self):
+        monitor = self.monitor
+        monitor.directory.mkdir(mode=0o700)
+        for name in ("alpha", "beta"):
+            instance = monitor.home / "servers" / name
+            instance.mkdir(parents=True)
+            (instance / "mcauto.json").write_text("{}", encoding="utf-8")
+        _atomic(monitor.config_path, json.dumps({
+            "auth_alerts": True, "repeated_plugin_alerts": ["alpha"],
+            "alert_settings": {"alpha": {"crash": False, "auth": False}},
+        }).encode())
+        settings = monitor.status()["alert_settings"]
+        self.assertFalse(settings["alpha"]["crash"])
+        self.assertFalse(settings["alpha"]["auth"])
+        self.assertTrue(settings["alpha"]["plugin"])
+        self.assertTrue(settings["alpha"]["oom"])
+        self.assertTrue(settings["beta"]["crash"])
+        self.assertTrue(settings["beta"]["auth"])
+        self.assertFalse(settings["beta"]["plugin"])
+
 
 @unittest.skipUnless(find_spec("fastapi") and find_spec("httpx"), "requires panel test dependencies")
 class MonitorWebTests(unittest.TestCase):
@@ -118,3 +138,12 @@ class MonitorWebTests(unittest.TestCase):
                 self.assertFalse(result.json()["config"]["auth_alerts"])
                 self.assertEqual(result.json()["config"]["repeated_plugin_alerts"], [])
                 self.assertNotIn("test-secret", result.text)
+
+    def test_monitor_status_denies_nonlocal_access_without_token(self):
+        from fastapi.testclient import TestClient
+        from mcauto.web import create_app
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"MCAUTO_TOKEN": ""}):
+            app = create_app(Settings(data_dir=Path(tmp), auto_update="off"))
+            with TestClient(app, base_url="http://panel.example") as client:
+                self.assertEqual(client.get("/api/monitor").status_code, 403)

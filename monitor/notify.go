@@ -72,27 +72,6 @@ func (cfg config) enabled(instance, alert string) bool {
 	return true
 }
 
-func readAlertSettings(d *json.Decoder) (map[string]map[string]bool, error) {
-	var raw map[string]map[string]bool
-	if err := d.Decode(&raw); err != nil {
-		return nil, errors.New("监控告警开关格式错误")
-	}
-	if len(raw) > 256 {
-		return nil, errors.New("监控实例数量超过限制")
-	}
-	for instance, settings := range raw {
-		if !instanceName.MatchString(instance) || len(settings) > len(alertNames) {
-			return nil, errors.New("监控实例告警开关无效")
-		}
-		for name := range settings {
-			if !alertNames[name] {
-				return nil, errors.New("监控告警类型无效")
-			}
-		}
-	}
-	return raw, nil
-}
-
 type pushPlusConfig struct {
 	Token string
 	Topic string
@@ -119,7 +98,7 @@ func readConfig(r io.Reader) (config, error) {
 	if !utf8.Valid(data) {
 		return config{}, errors.New("监控配置必须为 UTF-8")
 	}
-	cfg := config{IntervalSeconds: 10, TPSThreshold: 15, LowSamples: 3, StartupTimeoutSeconds: 900, AlertSettings: map[string]map[string]bool{}}
+	cfg := config{IntervalSeconds: 10, TPSThreshold: 15, LowSamples: 3, StartupTimeoutSeconds: 900}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
 	if err := readConfigObject(d, "", map[string]any{
@@ -160,19 +139,6 @@ func readConfig(r io.Reader) (config, error) {
 	}
 	if cfg.StartupTimeoutSeconds < 60 || cfg.StartupTimeoutSeconds > 7200 {
 		return config{}, errors.New("启动超时必须为 60–7200 秒")
-	}
-	if cfg.AlertSettings == nil {
-		cfg.AlertSettings = map[string]map[string]bool{}
-	}
-	for instance, settings := range cfg.AlertSettings {
-		if !instanceName.MatchString(instance) || len(settings) > len(alertNames) {
-			return config{}, errors.New("监控实例告警开关无效")
-		}
-		for name := range settings {
-			if !alertNames[name] {
-				return config{}, errors.New("监控告警类型无效")
-			}
-		}
 	}
 	if cfg.PushPlus.Token == "" && cfg.SMTP.Host == "" {
 		return config{}, errors.New("至少启用 PushPlus 或 SMTP 中的一种通知方式")

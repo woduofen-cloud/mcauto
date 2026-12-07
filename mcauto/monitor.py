@@ -27,7 +27,12 @@ DEFAULTS = {
     "smtp": {"host": "", "port": 465, "mode": "tls", "username": "", "password": "", "sender": "", "recipient": ""},
 }
 CHANNELS = ("pushplus", "smtp")
-ALERT_TYPES = ("crash", "low_tps", "start_failed", "start_timeout", "oom", "save_failed", "world_corrupt", "auth", "plugin")
+ALERT_LABELS = {
+    "crash": "意外退出", "low_tps": "持续低 TPS", "start_failed": "启动失败",
+    "start_timeout": "启动超时", "oom": "JVM 内存耗尽", "save_failed": "存档写入失败",
+    "world_corrupt": "主存档损坏或读取失败", "auth": "Mojang 鉴权持续不可用",
+    "plugin": "插件 / Mod 重复异常",
+}
 _SECRET = {"pushplus": "token", "smtp": "password"}
 
 
@@ -99,7 +104,7 @@ def _merge(config: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
                 if (not isinstance(name, str) or not name.isascii() or not name or len(name) > 64
                         or name[0] in ".-" or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for c in name)):
                     raise ValueError("实例告警设置无效")
-                if not isinstance(settings, dict) or set(settings) - set(ALERT_TYPES):
+                if not isinstance(settings, dict) or settings.keys() - ALERT_LABELS.keys():
                     raise ValueError("实例告警设置无效")
                 if any(type(enabled) is not bool for enabled in settings.values()):
                     raise ValueError("实例告警设置无效")
@@ -112,6 +117,17 @@ def _merge(config: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
         else:
             result[key] = value
     return result
+
+
+def _effective_alert_settings(config: dict[str, Any], instances: list[str]) -> dict[str, dict[str, bool]]:
+    settings = config["alert_settings"]
+    plugins = set(config["repeated_plugin_alerts"])
+    return {
+        name: {kind: settings.get(name, {}).get(kind, default) for kind, default in {
+            **dict.fromkeys(ALERT_LABELS, True), "auth": config["auth_alerts"], "plugin": name in plugins,
+        }.items()}
+        for name in dict.fromkeys([*instances, *settings])
+    }
 
 
 def _public(config: dict[str, Any]) -> dict[str, Any]:
@@ -209,12 +225,16 @@ class Monitor:
 
     def status(self) -> dict[str, Any]:
         control, status = self._running()
+        config = self._config()
+        instances = self.instances()
         # Only expose explicitly public status fields, never control data.
         return {"installed": self.binary.is_file(), "running": control is not None,
                 "pid": status.get("pid"), "configured": self.config_path.is_file(),
                 "plugin_incidents": status.get("plugin_incidents", []),
-                "instances": self.instances(),
-                "config": _public(self._config())}
+                "instances": instances,
+                "alert_settings": _effective_alert_settings(config, instances),
+                "alert_labels": ALERT_LABELS,
+                "config": _public(config)}
 
     def instances(self) -> list[str]:
         root = self.home / "servers"
@@ -224,10 +244,6 @@ class Monitor:
                       and (p / "mcauto.json").is_file() and 0 < len(p.name) <= 64
                       and p.name[0] not in ".-" and p.name.isascii()
                       and all(c.isalnum() or c in "._-" for c in p.name))
-    def alert_settings(self) -> dict[str, dict[str, bool]]:
-        settings = self._config().get("alert_settings") or {}
-        return {name: {kind: bool(values.get(kind, kind not in ("auth", "plugin")))
-                       for kind in ALERT_TYPES} for name, values in settings.items()}
 
     def _require_binary(self) -> None:
         if not self.binary.is_file():

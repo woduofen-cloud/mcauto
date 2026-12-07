@@ -677,7 +677,7 @@ def cmd_host(args, settings: Settings) -> int:
 
 
 def cmd_monitor(args, settings: Settings) -> int:
-    from .monitor import ALERT_TYPES, CHANNELS, Monitor
+    from .monitor import ALERT_LABELS, CHANNELS, Monitor
 
     monitor = Monitor(settings)
     if args.action == "install":
@@ -688,7 +688,8 @@ def cmd_monitor(args, settings: Settings) -> int:
 
         if not sys.stdin.isatty():
             raise RuntimeError("请在交互式终端运行配置向导")
-        cfg = monitor.status()["config"]
+        status = monitor.status()
+        cfg = status["config"]
 
         def value(label, current):
             return input(f"{label} [{current}]：").strip() or current
@@ -705,14 +706,17 @@ def cmd_monitor(args, settings: Settings) -> int:
             "low_samples": int(value("连续低 TPS 次数", cfg["low_samples"])),
             "startup_timeout_seconds": int(value("启动超时（秒）", cfg["startup_timeout_seconds"])),
         }
-        all_instances = monitor.instances()
-        settings = {}
-        for name in all_instances:
-            settings[name] = {kind: yes_no(f"{name} / {kind}", kind not in ("auth", "plugin"))
-                              for kind in ALERT_TYPES}
-        changes["alert_settings"] = settings
-        changes["auth_alerts"] = False
-        changes["repeated_plugin_alerts"] = []
+        alert_settings = dict(cfg["alert_settings"])
+        for name in status["instances"]:
+            current = status["alert_settings"][name]
+            overrides = dict(alert_settings.get(name, {}))
+            for kind, label in ALERT_LABELS.items():
+                enabled = yes_no(f"{name} / {label}", current[kind])
+                if enabled != current[kind]:
+                    overrides[kind] = enabled
+            if overrides:
+                alert_settings[name] = overrides
+        changes["alert_settings"] = alert_settings
         for channel, label, key, enabled in (
             ("pushplus", "PushPlus", "token", cfg["pushplus"]["token_set"]),
             ("smtp", "SMTP 邮件", "password", bool(cfg["smtp"]["host"])),

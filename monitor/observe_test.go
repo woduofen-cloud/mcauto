@@ -1,9 +1,46 @@
 package main
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestDisabledAlertStillAppearsInHistory(t *testing.T) {
+	home := t.TempDir()
+	paths := make(map[string]string)
+	for _, name := range []string{"alpha", "beta"} {
+		dir := filepath.Join(home, "servers", name)
+		logs := filepath.Join(dir, "logs")
+		if err := os.MkdirAll(logs, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "mcauto.json"), []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths[name] = filepath.Join(logs, "mcauto-console.log")
+	}
+	o := observer{home: home, history: &incidents{}, cfg: config{
+		AlertSettings: map[string]map[string]bool{"alpha": {alertOOM: false}},
+	}}
+	states := make(map[string]instanceState)
+	watches := make(map[string]*logWatch)
+	var sent []delivery
+	enqueue := func(msg delivery) { sent = append(sent, msg) }
+	o.scan(context.Background(), states, watches, true, enqueue)
+	for _, path := range paths {
+		appendLog(t, path, "===== "+time.Now().Format(time.RFC3339Nano)+" mcauto 启动 =====\njava.lang.OutOfMemoryError: Java heap space\n")
+	}
+	o.scan(context.Background(), states, watches, false, enqueue)
+	if rows := o.history.recent(); len(rows) != 2 || rows[0].Instance != "beta" || rows[1].Instance != "alpha" {
+		t.Fatalf("expected both instances in history, got %+v", rows)
+	}
+	if len(sent) != 1 || sent[0].name != "beta" {
+		t.Fatalf("expected a notification only for beta, got %+v", sent)
+	}
+}
 
 func TestObservationTransitions(t *testing.T) {
 	first := runID{42, time.Unix(100, 0)}
