@@ -29,11 +29,14 @@ const (
 )
 
 type config struct {
-	IntervalSeconds int
-	TPSThreshold    float64
-	LowSamples      int
-	PushPlus        pushPlusConfig
-	SMTP            smtpConfig
+	IntervalSeconds       int
+	TPSThreshold          float64
+	LowSamples            int
+	StartupTimeoutSeconds int
+	AuthAlerts            bool
+	RepeatedPluginAlerts  map[string]bool
+	PushPlus              pushPlusConfig
+	SMTP                  smtpConfig
 }
 
 type pushPlusConfig struct {
@@ -66,9 +69,12 @@ func readConfig(r io.Reader) (config, error) {
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
 	if err := readConfigObject(d, "", map[string]any{
-		"interval_seconds": &cfg.IntervalSeconds,
-		"tps_threshold":    &cfg.TPSThreshold,
-		"low_samples":      &cfg.LowSamples,
+		"interval_seconds":        &cfg.IntervalSeconds,
+		"tps_threshold":           &cfg.TPSThreshold,
+		"low_samples":             &cfg.LowSamples,
+		"startup_timeout_seconds": &cfg.StartupTimeoutSeconds,
+		"auth_alerts":             &cfg.AuthAlerts,
+		"repeated_plugin_alerts":  &cfg.RepeatedPluginAlerts,
 		"pushplus": map[string]any{
 			"token": &cfg.PushPlus.Token,
 			"topic": &cfg.PushPlus.Topic,
@@ -153,6 +159,26 @@ func readConfigValue(d *json.Decoder, dst any) bool {
 		return false
 	}
 	switch p := dst.(type) {
+	case *bool:
+		v, ok := t.(bool)
+		*p = v
+		return ok
+	case *map[string]bool:
+		if t != json.Delim('[') {
+			return false
+		}
+		names := make(map[string]bool)
+		for d.More() {
+			token, err := d.Token()
+			name, ok := token.(string)
+			if err != nil || !ok || !instanceName.MatchString(name) || names[name] || len(names) >= 256 {
+				return false
+			}
+			names[name] = true
+		}
+		end, err := d.Token()
+		*p = names
+		return err == nil && end == json.Delim(']')
 	case *string:
 		v, ok := t.(string)
 		*p = v

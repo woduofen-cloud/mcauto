@@ -116,9 +116,10 @@ func controlHandler(info controlInfo, stop context.CancelFunc, history *incident
 				return
 			}
 			_ = json.NewEncoder(w).Encode(struct {
-				Running bool `json:"running"`
-				PID     int  `json:"pid"`
-			}{true, info.PID})
+				Running   bool             `json:"running"`
+				PID       int              `json:"pid"`
+				Incidents []pluginIncident `json:"plugin_incidents"`
+			}{true, info.PID, history.recent()})
 		case "/stop":
 			if r.Method != http.MethodPost {
 				w.Header().Set("Allow", http.MethodPost)
@@ -202,7 +203,7 @@ func run(parent context.Context, home string, logger *log.Logger) (err error) {
 	defer cancel()
 	history := &incidents{}
 	server := &http.Server{
-		Handler:           controlHandler(info, cancel),
+		Handler:           controlHandler(info, cancel, history),
 		ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 3 * time.Second,
 		WriteTimeout: 3 * time.Second, IdleTimeout: 3 * time.Second, MaxHeaderBytes: 4096,
 		ErrorLog: log.New(io.Discard, "", 0),

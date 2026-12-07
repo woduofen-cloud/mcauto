@@ -65,8 +65,14 @@ func TestControlHandler(t *testing.T) {
 		if w.Code != tc.code || strings.Contains(w.Body.String(), "secret") {
 			t.Fatalf("%s %s: unexpected response %d", tc.method, tc.path, w.Code)
 		}
-		if tc.path == "/status" && tc.code == 200 && w.Body.String() != "{\"running\":true,\"pid\":42}\n" {
-			t.Fatal("unexpected status JSON")
+		if tc.path == "/status" && tc.code == 200 {
+			var got struct {
+				Running bool
+				PID     int
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !got.Running || got.PID != 42 {
+				t.Fatal("unexpected status JSON")
+			}
 		}
 		if stopped := ctx.Err() != nil; stopped != (tc.path == "/stop" && tc.code == 200) {
 			t.Fatal("unexpected stop state")

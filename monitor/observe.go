@@ -74,9 +74,9 @@ func (s *instanceState) update(obs observation, threshold float64, required int)
 }
 
 type observer struct {
-	home   string
-	cfg    config
-	logger *log.Logger
+	home    string
+	cfg     config
+	logger  *log.Logger
 	history *incidents
 }
 
@@ -214,10 +214,9 @@ func (o observer) scan(ctx context.Context, states map[string]instanceState, wat
 // when it contains an IPv4-like address, even if it passed safe-name checks.
 var addressInName = regexp.MustCompile(`(?:^|[^0-9])[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?:$|[^0-9])`)
 
-func (o observer) alert(ctx context.Context, name string, evt event, tps float64) {
-	if addressInName.MatchString(name) {
-		name = "（地址已隐藏）"
-	}
+type delivery struct{ name, title, body string }
+
+func (o observer) alert(name string, evt event, tps float64) delivery {
 	title := "Minecraft 服务端意外退出"
 	body := "服务端进程意外退出，请在面板查看。"
 	if evt == lowTPS {
